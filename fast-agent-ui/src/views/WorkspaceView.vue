@@ -4,6 +4,7 @@ import { api, logFrontend, onEvent } from '../api/bridge'
 import { confirmDialog } from '../utils/confirm'
 import ChatPanel from '../components/ChatPanel.vue'
 import FilePreviewDrawer from '../components/FilePreviewDrawer.vue'
+import InterruptDialog from '../components/InterruptDialog.vue'
 
 const props = defineProps({
   workspace: { type: Object, required: true }
@@ -23,6 +24,101 @@ const records = ref(null)
 const loadingRecords = ref(false)
 /** 右侧预览中的文件（来自卡片点击）；null = 收起 */
 const previewFile = ref(null)
+
+/**
+ * 待处理的「人机交互中断」，按会话存：`sessionId -> { list, answers }`。
+ *
+ * <p>中断不是普通的流式事件：后端把它挂在 `RUN_FINISHED.outcome.interrupts[]` 上，
+ * 并且缓存起来等前端 resume。语义上这一轮**没有结束**（模型在等你的答复），
+ * 所以 `st.running = false` 的同时表单必须一直挂着，直到用户答复完并把 resume 发回去。
+ *
+ * <p>为什么要排队：一次 RUN_FINISHED 可能带**多个**中断 —— 权限确认是「每个待确认的
+ * 工具调用一条」（模型同一步里调了两个 write_file 就是两条），核心层恢复时要求这些
+ * 中断在**同一次** resume 里一起答复（见 ReActAgent$CallExecution.validateAndAcceptConfirmResults：
+ * 一条答复只能对应一个待确认调用，重复或对不上都会抛 IllegalStateException）。
+ * 所以这里逐条问、答完凑成一批再提交。
+ *
+ * <p>按会话存而不是单个变量：表单没处理就切走去看别的会话，回来还得能看到。
+ */
+const interrupts = reactive({})
+
+/** 当前待回答的那一条（list 里第一条没答过的） */
+const pendingInterrupt = computed(() => {
+  const box = interrupts[currentId.value]
+  if (!box || !box.list.length) return null
+  const idx = box.list.findIndex((it) => !box.answers.has(it.id))
+  return box.list[idx < 0 ? box.list.length - 1 : idx]
+})
+
+/** 进度提示用：当前第几条 / 共几条 */
+const interruptStep = computed(() => {
+  const box = interrupts[currentId.value]
+  if (!box) return { index: 1, total: 1 }
+  const idx = box.list.findIndex((it) => !box.answers.has(it.id))
+  return { index: (idx < 0 ? box.list.length - 1 : idx) + 1, total: box.list.length }
+})
+
+/** resume 请求在途：按钮禁用，避免连点发出两次答复 */
+const interruptBusy = ref(false)
+
+/**
+ * 待发送队列：`sessionId -> [{ id, text }]`。
+ *
+ * <p>生成中提交的消息排在这里，等**这一轮真的结束**（不在生成、也没有停在等用户答复）
+ * 再由 {@link pumpQueue} 依次发出。队列放在这一层而不是 ChatPanel：出队要跟着 run 的
+ * 生命周期走，而 run 状态（streams / interrupts / 轮询）都在这里。
+ *
+ * <p>按会话存：切到别的会话不会把自己的队列弄丢，也不会串台。
+ */
+const queue = reactive({})
+
+const currentQueue = computed(() => queue[currentId.value] || [])
+
+/**
+ * 最近一次「由队列自动发出」的消息：`{ sid, text, at }`。
+ *
+ * <p>给 ChatPanel 用 —— 正常发送是用户自己点的，那边会立刻补一条「我」的气泡；
+ * 队列是外面自动发的，不打个招呼的话，这一轮生成期间看不到自己的问题
+ * （消息要等落库后 load() 才回来）。
+ */
+const queueSent = ref(null)
+
+/**
+ * 队列暂停标记：`sessionId -> true`。
+ *
+ * <p>用户按「停止」时置上 —— 否则那一轮的 RUN_FINISHED 一到，队列立刻自己往下发，
+ * 界面上看起来就是「停止没生效」。暂停后队列原样留着，等用户点「继续发送」；
+ * 也可以直接在输入框里发新消息（默认当作「继续」）。
+ */
+const paused = reactive({})
+
+/**
+ * 已收尾、正等「权威历史重载完成」再出队的会话。
+ *
+ * <p>见 {@link finishTurn}：出队不能和「本轮结束」挤在同一个 tick 里。
+ * 是个瞬时标记（一次接口往返），重载完成即消费掉。
+ */
+const pendingPump = new Set()
+
+let queueSeq = 0
+
+function qid() {
+  return 'q' + Date.now().toString(36) + (queueSeq++).toString(36)
+}
+
+/** 记下（或补齐）某会话的中断；同一个中断 id 不重复入队 */
+function setInterrupts(sid, list) {
+  const incoming = (list || []).filter((it) => it && it.id)
+  if (!incoming.length) return
+  const box = interrupts[sid] || (interrupts[sid] = { list: [], answers: new Map() })
+  const known = new Set(box.list.map((it) => it.id))
+  incoming.forEach((it) => {
+    if (!known.has(it.id)) {
+      box.list.push(it)
+      known.add(it.id)
+    }
+  })
+}
 
 let offs = []
 let pollTimer = null
@@ -78,6 +174,29 @@ async function pickModel(id) {
     const s = sessions.value.find((x) => x.sessionId === sid)
     if (s) s.modelId = info.modelId
     notify('已切换模型，这个会话下次进入仍用它')
+  } catch (e) {
+    notify(String(e?.message || e))
+  }
+}
+
+/**
+ * 切换该会话的「允许完全访问」。
+ *
+ * <p>开启后：所有工具不再弹授权确认，且模型不能再向你提问（后端会把 ask_user 工具摘掉）。
+ * 和模型一样记在会话索引上，下次进入这个会话自动恢复。
+ */
+async function toggleFullAccess(on) {
+  const sid = currentId.value
+  if (!sid) return
+  try {
+    const info = await api.setSessionFullAccess(props.workspace.id, sid, on)
+    const s = sessions.value.find((x) => x.sessionId === sid)
+    if (s) s.fullAccess = info.fullAccess
+    notify(
+      on
+        ? '已开启完全访问：工具不再弹确认，模型也不能再向你提问'
+        : '已关闭完全访问：工具授权确认恢复'
+    )
   } catch (e) {
     notify(String(e?.message || e))
   }
@@ -230,6 +349,21 @@ function scheduleFlush(threadId, b) {
   if (!b.timer) b.timer = setTimeout(() => flushDelta(threadId), FLUSH_MS)
 }
 
+/**
+ * 用服务端的快照补上本地的流式正文 / 思考。
+ *
+ * <p>缓冲区里对应的那截必须同时清掉：快照是服务端按同一串 delta 拼的，只会比我们全，
+ * 那些字已经包含在里面了，留着会被下一次 flush 再叠一遍（正文就会多出几个重复的字）。
+ * 工具参数的缓冲不动 —— 快照不带参数，清了就只剩半截参数可看。
+ *
+ * @param {'content'|'reasoning'} field 补的是正文还是思考
+ */
+function adoptSnapshot(sid, field, text) {
+  const b = deltaBuf.get(sid)
+  if (b) b[field] = ''
+  ensureStream(sid)[field] = text
+}
+
 /** 丢弃某会话的未落库增量（删除会话 / 开始新一轮时调用，避免写入已作废的状态） */
 function clearDelta(threadId) {
   const b = deltaBuf.get(threadId)
@@ -255,19 +389,38 @@ function startPolling(sessionId) {
       const snap = await api.getStreamSnapshot(props.workspace.id, sessionId)
       const st = streams[sessionId]
       if (!st) return
-      if (snap.content && snap.content.length > st.content.length) st.content = snap.content
-      if (snap.reasoning && snap.reasoning.length > st.reasoning.length) st.reasoning = snap.reasoning
+      // 快照补齐（事件通道失效时的兜底）。两个前提缺一不可：
+      //  ① 快照是**接着**我们已经收到的正文往下写的（不接续说明服务端还留着上一轮的
+      //     正文、而这一轮才刚起步，认了就会把上一轮的回答顶到这一轮的头上）；
+      //  ② 补进来之后要把缓冲里那截丢掉 —— 那些字已经包在快照里了，
+      //     不丢的话下一次 flush 会把它们再落一遍。
+      // 实测就是这里把正文落成了 1019 字（落库 1014 字），多出的 5 个字来自当时还没
+      // flush 的缓冲；而正文一差几个字就再也对不上落库版本，界面上变成两条一样的回答。
+      // 漏得最狠的情况（整轮都没收到通道事件、正文一直是空的）这里补不上，
+      // 但那一轮结束时重载权威历史会把正文补齐，只是生成期间看不到进度。
+      if (snap.content && st.content && snap.content.length > st.content.length
+          && snap.content.startsWith(st.content)) {
+        adoptSnapshot(sessionId, 'content', snap.content)
+      }
+      if (snap.reasoning && st.reasoning && snap.reasoning.length > st.reasoning.length
+          && snap.reasoning.startsWith(st.reasoning)) {
+        adoptSnapshot(sessionId, 'reasoning', snap.reasoning)
+      }
       if (snap.error && !st.error) st.error = snap.error
       // 事件通道失效时靠快照补齐耗时与 token（后端两处都存了）
       if (snap.durationMs) st.durationMs = snap.durationMs
       if (snap.inputTokens) st.inputTokens = snap.inputTokens
       if (snap.outputTokens) st.outputTokens = snap.outputTokens
       if (snap.totalTokens) st.totalTokens = snap.totalTokens
+      // 兜底路径也要认出「停在等答复」的中断：否则这里会把队列往下放，
+      // 而那一轮其实还在等用户填表单
+      if (snap.interrupts && snap.interrupts.length) setInterrupts(sessionId, snap.interrupts)
       if (!snap.running) {
-        const wasRunning = st.running
-        st.running = false
         stopPolling()
-        if (wasRunning) st.seq += 1
+        // 只在「真的从生成中落到结束」这一跳上收尾并出队：快照可能有一瞬间还没反映
+        // 刚发起的那一轮，那种情况下出队会把正在跑的这轮打断（后端会 interrupt 掉它）。
+        // wasRunning 的判断已收进 finishTurn（它自己认「本轮是否在跑」）。
+        finishTurn(sessionId, { pump: !interrupts[sessionId] })
       }
     } catch (e) {
       logFrontend('warn', `轮询快照失败: ${e?.message || e}`)
@@ -285,6 +438,10 @@ async function openSession(sid) {
   // 预览窗口是会话内的东西，换会话就收起来，免得看着上一个会话的文件
   previewFile.value = null
   currentId.value = sid
+  // 上一轮停在「等用户确认」的会话，切回来时把表单恢复出来
+  await restoreInterrupts(sid)
+  // 队列是按会话存的：切回来时如果有攒着的消息（之前被中断卡住的），补一次出队尝试
+  pumpQueue(sid)
 }
 
 async function newSession() {
@@ -303,6 +460,9 @@ async function removeSession(sid) {
   // 该会话的未落库增量一并丢弃，否则定时器会把状态又建回来
   clearDelta(sid)
   delete streams[sid]
+  delete interrupts[sid]
+  delete queue[sid]
+  delete paused[sid]
   await refreshSessions()
   if (currentId.value === sid) {
     currentId.value = sessions.value[0]?.sessionId || ''
@@ -311,46 +471,292 @@ async function removeSession(sid) {
 }
 
 // ---------- 发送 ----------
-async function send(text) {
-  const id = currentId.value
-  if (!id) {
-    notify('请先新建会话')
-    return
-  }
-  const st = resetStream(id)
-  stopping.value = false
-  stopPolling()
 
-  logFrontend('info', `发送(AG-UI): ws=${props.workspace.id} session=${id} 长度=${text.length}`)
+/** 该会话该用哪个模型：会话自己记的 → 默认模型（后台会话出队时要按它自己的来） */
+function modelFor(sid) {
+  const saved = sessions.value.find((s) => s.sessionId === sid)?.modelId
+  if (saved && models.value.some((m) => m.id === saved)) return saved
+  return currentModelId.value
+}
+
+function send(text) {
+  // 手动发送即视为「继续」：把停止留下的暂停标记清掉
+  delete paused[currentId.value]
+  return sendTo(currentId.value, text)
+}
+
+/**
+ * 往**指定会话**发一轮（当前会话直接发；出队的消息可能是别的会话的）。
+ *
+ * <p>不依赖 currentId：后台会话跑完后它自己的队列也要能继续出队。
+ *
+ * @param {boolean} [fromQueue] 是队列自动发出的（要通知 ChatPanel 补一条用户气泡）
+ * @returns {Promise<boolean>} 是否真的发出去了（失败时由 pumpQueue 决定怎么收场）
+ */
+async function sendTo(sid, text, fromQueue = false) {
+  if (!sid) {
+    notify('请先新建会话')
+    return false
+  }
+  // 上一轮还在等确认：这一轮还没结束，先处理输入框上方那张表单
+  // （后端也会拒，这里提前拦一下省一次请求）
+  if (interrupts[sid]) {
+    notify('请先处理输入框上方的表单（工具授权或补充信息）')
+    return false
+  }
+  const st = resetStream(sid)
+  const isCurrent = sid === currentId.value
+  if (isCurrent) {
+    stopping.value = false
+    stopPolling()
+  }
+  if (fromQueue) queueSent.value = { sid, text, at: Date.now() }
+
+  logFrontend('info', `发送(AG-UI): ws=${props.workspace.id} session=${sid} 长度=${text.length}`)
 
   try {
-    // 带上当前选择的模型：切换后立即生效，同时后端会把它记到该会话上
-    const realId = await api.sendAguiRun(props.workspace.id, id, text, currentModelId.value)
-    if (realId && realId !== id) {
-      const carry = streams[id]
-      streams[realId] = carry
-      delete streams[id]
-      currentId.value = realId
-    }
-    startPolling(currentId.value)
+    // 带上该会话的模型：切换后立即生效，同时后端会把它记到该会话上
+    const realId = await api.sendAguiRun(props.workspace.id, sid, text, modelFor(sid))
+    if (realId && realId !== sid) rekey(sid, realId)
+    if (currentId.value === (realId || sid)) startPolling(currentId.value)
     await refreshSessions()
+    return true
   } catch (e) {
     st.running = false
     st.error = String(e?.message || e)
     logFrontend('error', `sendAguiRun 失败: ${st.error}`)
     if (st.error.includes('模型')) notify('请先到「配置中心 → 模型配置」添加模型并填写 API Key')
+    return false
   }
 }
 
+/**
+ * 后端换了会话 id（新建会话时 threadId 会用新建的那个）时，把挂在旧 id 上的东西搬过去。
+ * 漏搬一样就会出问题：状态搬了队列没搬 → 队列消失；队列搬了中断没搬 → 表单找不回。
+ */
+function rekey(from, to) {
+  if (streams[from]) {
+    streams[to] = streams[from]
+    delete streams[from]
+  }
+  if (queue[from]) {
+    queue[to] = queue[from]
+    delete queue[from]
+  }
+  if (interrupts[from]) {
+    interrupts[to] = interrupts[from]
+    delete interrupts[from]
+  }
+  if (paused[from]) {
+    paused[to] = true
+    delete paused[from]
+  }
+  // 等重载的出队标记是按会话 id 记的，id 变了也得跟着搬（见 finishTurn）
+  if (pendingPump.delete(from)) pendingPump.add(to)
+  if (currentId.value === from) currentId.value = to
+}
+
+// ---------- 待发送队列 ----------
+
+function enqueue(text) {
+  const sid = currentId.value
+  if (!sid) {
+    notify('请先新建会话')
+    return
+  }
+  const list = queue[sid] || (queue[sid] = [])
+  if (list.length >= 20) {
+    notify('队列最多 20 条，先处理几条再排')
+    return
+  }
+  list.push({ id: qid(), text })
+  logFrontend('info', `入队：session=${sid} 长度${text.length} 队列=${list.length}`)
+}
+
+/** 插队：挪到队首，下一条就发它 */
+function queueTop(id) {
+  const list = queue[currentId.value]
+  if (!list) return
+  const i = list.findIndex((x) => x.id === id)
+  if (i <= 0) return
+  const [it] = list.splice(i, 1)
+  list.unshift(it)
+  notify('已插队到最前面')
+}
+
+function queueEdit({ id, text }) {
+  const it = queue[currentId.value]?.find((x) => x.id === id)
+  if (it) it.text = text
+}
+
+/** 取消一条排队消息（若已出队发出去了就无效 —— 那时该用「停止」） */
+function queueRemove(id) {
+  const sid = currentId.value
+  const list = queue[sid]
+  if (!list) return
+  const i = list.findIndex((x) => x.id === id)
+  if (i < 0) return
+  list.splice(i, 1)
+  if (!list.length) delete queue[sid]
+  notify('已取消这条排队消息')
+}
+
+function queueReorder({ from, to }) {
+  const list = queue[currentId.value]
+  if (!list || from < 0 || from >= list.length) return
+  const [it] = list.splice(from, 1)
+  list.splice(Math.max(0, Math.min(list.length, to)), 0, it)
+}
+
+/**
+ * 本轮收尾的唯一入口：RUN_FINISHED、RUN_ERROR、轮询兜底三条路都走这里。
+ *
+ * <p>三件事：把 `running` 落下来、必要时递增 `seq`（触发 ChatPanel 重载权威历史）、
+ * 再放行队列。**顺序不能乱，也不能挤在同一个 tick 里** —— 立刻出队的话，下一轮一进
+ * {@link sendTo} 就把 `running` 又置回 true 并递增 `seq`，而 ChatPanel 那条
+ * 「seq 变化 → 重载」带 `!running` 守卫，于是这次重载整个被顶掉：
+ * 上一轮的回答既不在流里（已被 resetStream 清空）、也不在重载后的历史里（压根没重载），
+ * 界面上就整条消失，直到下一轮结束才突然冒出来。
+ * 所以这里只登记「等重载完成」，由 {@link onHistoryReloaded} 回来放行。
+ *
+ * <p>停在「等用户答复」的那一轮语义上没结束：既不重载（重载会把正在长的那条回答
+ * 换成落库的半截版本，resume 后又长出一条新的 —— 界面上就是两条重复回答），
+ * 也不放行队列。
+ *
+ * @param {boolean} [opts.reload] 是否递增 seq 触发权威历史重载
+ * @param {boolean} [opts.pump]   是否放行队列
+ */
+function finishTurn(sid, { reload = true, pump = true } = {}) {
+  const st = ensureStream(sid)
+  // 事件通道与轮询兜底可能对同一轮各报一次结束，只认第一次
+  if (!st.running) return
+  st.running = false
+  if (reload) st.seq += 1
+  if (!pump) return
+  if (sid === currentId.value) {
+    // 当前会话有面板，等它重载完；后台会话没人看，直接出队
+    pendingPump.add(sid)
+  } else {
+    pumpQueue(sid)
+  }
+}
+
+/** ChatPanel 重载完权威历史：这会儿出队才不会把那次重载顶掉 */
+function onHistoryReloaded(sid) {
+  if (pendingPump.delete(sid)) pumpQueue(sid)
+}
+
+/**
+ * 队列泵：把某会话排队的第一条发出去。
+ *
+ * <p>三个前置条件缺一不可 —— 不在生成中、没停在等用户答复、没有因「停止」而暂停。
+ * 中断那种情况语义上「本轮未结束」，必须等用户答完（resume 后跑完再回到这里）。
+ * 同时只能有一条在途：{@link sendTo} 一进去就 `running = true`，后面的调用自然落空。
+ *
+ * <p>发失败时把这条**放回队首**并暂停整个队列：否则失败一次就出队一条，
+ * 一个配错模型的会话能把整队消息一条条烧光，用户还只看到最后一处报错。
+ */
+async function pumpQueue(sid) {
+  const list = queue[sid]
+  if (!list || !list.length) return
+  if (paused[sid]) return
+  if (streams[sid]?.running) return
+  if (interrupts[sid]) return
+  const next = list.shift()
+  if (!list.length) delete queue[sid]
+  logFrontend('info', `出队发送：session=${sid} 剩余=${list.length}`)
+  const ok = await sendTo(sid, next.text, true)
+  if (!ok) {
+    const cur = queue[sid] || (queue[sid] = [])
+    cur.unshift(next)
+    paused[sid] = true
+    notify('队列发送失败，已暂停；处理完报错后点「继续发送」')
+  }
+}
+
+/** 点「继续发送」：解除暂停并立刻尝试出队 */
+function resumeQueue() {
+  const sid = currentId.value
+  if (!sid) return
+  delete paused[sid]
+  pumpQueue(sid)
+}
+
 async function stop() {
+  const sid = currentId.value
   stopping.value = true
+  // 队列里还有消息就先标暂停：这一轮结束后 RUN_FINISHED 一到，队列会自己往下发，
+  // 那种「按了停止却接着冒出下一条」的行为是错的。暂停后等用户点「继续发送」。
+  if (queue[sid]?.length) paused[sid] = true
   try {
-    await api.stopStream(props.workspace.id, currentId.value)
+    await api.stopStream(props.workspace.id, sid)
   } finally {
     // 中断时刻可能还有没落库的增量，收尾前先补齐
-    flushDelta(currentId.value)
+    flushDelta(sid)
     stopping.value = false
     stopPolling()
+  }
+}
+
+// ---------- 人机交互：把用户的答复作为 resume 发回去 ----------
+
+/**
+ * 提交一条答复（工具授权：允许 / 拒绝；ask_user：表单）。
+ *
+ * 一次可能有多条中断，必须**全部答完再发一次** resume（见上面 interrupts 的注释），
+ * 所以这里只入队；凑齐了才真正发请求。
+ */
+function submitInterrupt(answer) {
+  const sid = currentId.value
+  const box = interrupts[sid]
+  if (!box || !answer?.interruptId) return
+  box.answers.set(answer.interruptId, answer)
+  if (box.list.some((it) => !box.answers.has(it.id))) return // 还有没答的：表单自动切下一条
+  resumeSession(sid, box)
+}
+
+/**
+ * 把这一批答复发回后端，接着上一轮继续跑。
+ *
+ * 这里**不能**走 send() 的 resetStream()：这一轮并没有结束，正文是接着上半截回答往下写的，
+ * 清空会把已经生成的内容抹掉。
+ */
+async function resumeSession(sid, box) {
+  const resume = box.list.map((it) => box.answers.get(it.id)).filter(Boolean)
+  if (resume.length !== box.list.length) return
+  const st = ensureStream(sid)
+  interruptBusy.value = true
+  st.error = ''
+  st.running = true
+  if (!st.startedAt) st.startedAt = Date.now()
+  stopPolling()
+  try {
+    await api.sendAguiRun(props.workspace.id, sid, '', currentModelId.value, resume)
+    // 成功：RUN_STARTED 已置回 running，这一批中断作废
+    delete interrupts[sid]
+    startPolling(sid)
+  } catch (e) {
+    st.running = false
+    st.error = String(e?.message || e)
+    // 失败后以服务端为准重建：真没开始跑（中断还在），表单会被拉回来，用户可以改完再点一次；
+    // 已经跑起来过（中断已作废）就保持关闭，别挡着用户发新消息。
+    delete interrupts[sid]
+    logFrontend('error', `resume 失败: ${st.error}`)
+    notify(st.error)
+    restoreInterrupts(sid)
+  } finally {
+    interruptBusy.value = false
+  }
+}
+
+/** 刷新页面 / 切回老会话时把表单恢复出来（后端把中断存进了状态快照） */
+async function restoreInterrupts(sid) {
+  if (!sid || interrupts[sid]) return
+  try {
+    const snap = await api.getStreamSnapshot(props.workspace.id, sid)
+    setInterrupts(sid, snap?.interrupts)
+  } catch (e) {
+    logFrontend('warn', `恢复中断表单失败: ${e?.message || e}`)
   }
 }
 
@@ -378,17 +784,23 @@ onMounted(async () => {
     await refreshSessions()
     if (!sessions.value.length) await newSession()
     else currentId.value = sessions.value[0].sessionId
+    // 上次退出时可能正卡在「等你确认」的那一轮，进来先把表单恢复出来
+    await restoreInterrupts(currentId.value)
+    // 队列是内存里的（刷新即空），这里兜一下「刚切进工作空间就出队」的路径
+    pumpQueue(currentId.value)
   } catch (e) {
     logFrontend('error', `加载会话失败: ${e?.message || e}`)
   }
 
   // AG-UI 事件流：事件名就是协议里的 type（见 api/bridge.js 的 sendAguiRun）。
-  // 老的自定义协议（chat:delta / chat:done / chat:error）后端仍保留，前端不再使用。
+  // 全项目只有这一条对话通道，没有第二套自定义协议要兼容。
   offs = [
     onEvent('agui:RUN_STARTED', (p) => {
       const st = ensureStream(p.threadId)
       st.running = true
       st.error = ''
+      // 新一轮已经开始，上一批中断已经被答复（resume）或作废
+      delete interrupts[p.threadId]
     }),
     onEvent('agui:TEXT_MESSAGE_CONTENT', (p) => {
       // 状态变更走缓冲，不要在事件回调里直接改响应式状态（见「高频增量的批量落库」）
@@ -454,27 +866,35 @@ onMounted(async () => {
       // 先落库：最后几个 token 可能还躺在缓冲里，不 flush 会少字
       flushDelta(p.threadId)
       const st = ensureStream(p.threadId)
-      st.running = false
+      // 中断（工具授权确认 / agent 提问）：AG-UI 没有独立的 INTERRUPT 事件，
+      // 中断挂在 RUN_FINISHED 的 outcome 上（outcome.type = 'interrupt'）。
+      // 语义上这一轮**没结束** —— 模型停在那儿等答复，表单要让用户接着处理。
+      const ints = Array.isArray(p.outcome?.interrupts) ? p.outcome.interrupts : []
+      if (ints.length) setInterrupts(p.threadId, ints)
+      // 正在等确认的那个工具调用还没执行完，别标成 done（其余收尾的照旧标掉）
+      const asking = new Set(ints.map((it) => it?.toolCallId).filter(Boolean))
       st.tools.forEach((t) => {
-        if (t.status !== 'done') t.status = 'done'
+        if (t.status !== 'done' && !asking.has(t.id)) t.status = 'done'
       })
       // AG-UI 不下发耗时，前端从发起算到收尾
       if (st.startedAt) st.durationMs = Date.now() - st.startedAt
-      st.seq += 1
       // 收尾再拉一次：最后一步交付可能没走到 TOOL_CALL_RESULT（例如被中断），
       // 而且此刻也顺手把这轮的文件与历史对齐
       refreshFiles(p.threadId)
       refreshSessions()
       if (showRecords.value) loadRecords()
+      if (ints.length) logFrontend('info', `本轮等待用户处理：中断 ${ints.length} 项`)
+      // 收尾 + 重载权威历史 + 放行队列，顺序与原因见 finishTurn
+      finishTurn(p.threadId, { reload: !ints.length, pump: !ints.length })
     }),
     onEvent('agui:RUN_ERROR', (p) => {
       if (!p.threadId) return
       flushDelta(p.threadId)
       const st = ensureStream(p.threadId)
-      st.running = false
       st.error = p.message || '调用失败'
-      st.seq += 1
       logFrontend('error', `生成失败: ${st.error}`)
+      // 出错也要收尾并放行队列，否则剩下的消息永远发不出去
+      finishTurn(p.threadId)
     })
   ]
 
@@ -561,13 +981,38 @@ onUnmounted(() => {
             :stopping="stopping"
             :models="models"
             :model-id="currentModelId"
+            :full-access="!!currentSession?.fullAccess"
             :preview-file-id="previewFile?.id || ''"
+            :queue="currentQueue"
+            :queue-sent="queueSent"
+            :queue-paused="!!paused[currentId]"
             @send="send"
             @stop="stop"
             @pick-model="pickModel"
+            @toggle-full-access="toggleFullAccess"
             @notify="notify"
             @preview="openPreview"
-          />
+            @enqueue="enqueue"
+            @queue-top="queueTop"
+            @queue-edit="queueEdit"
+            @queue-remove="queueRemove"
+            @queue-reorder="queueReorder"
+            @queue-resume="resumeQueue"
+            @reloaded="onHistoryReloaded"
+          >
+            <!-- 人机交互表单：贴在输入框上方，不遮挡消息区。答复没提交完，
+                 这一轮就没有结束，所以卡片会一直挂到用户处理完。 -->
+            <template #interrupt>
+              <InterruptDialog
+                v-if="pendingInterrupt"
+                :interrupt="pendingInterrupt"
+                :busy="interruptBusy"
+                :step="interruptStep.index"
+                :total="interruptStep.total"
+                @submit="submitInterrupt"
+              />
+            </template>
+          </ChatPanel>
         </div>
 
         <!-- 右侧预览：并排的独立一列（不是浮层），滑出时聊天区让位，不遮任何东西 -->

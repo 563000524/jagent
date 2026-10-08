@@ -1,4 +1,4 @@
-# 办公智能体（fast-agent）
+# JAgent（fast-agent）
 
 面向企业办公场景的 Windows 桌面端 AI 助手。以对话为统一入口，依托大模型、工具调用与技能扩展，
 完成公文写作、会议纪要整理、数据汇总分析与日常事务处理等任务。
@@ -14,7 +14,7 @@
 ![Platform](https://img.shields.io/badge/platform-Windows-lightgrey)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue)
 
-![办公智能体界面](docs/p1.png)
+![JAgent 界面](docs/p1.png)
 
 ---
 
@@ -41,7 +41,7 @@
 | 界面 | Vue 3.5 + Vite 6 | 构建产物编译进后端 jar 的 `static/` 目录，随应用一并分发 |
 | 智能体框架 | AgentScope Java 2.0.3 | 基于 `agentscope-harness`，提供工作空间、会话持久化、长期记忆与上下文压缩 |
 | 服务端 | Spring Boot 3.3.6 / Java 21 | 内嵌 Tomcat，端口随机分配，仅监听 `127.0.0.1` |
-| 通信协议 | REST + SSE | 自有 SSE 通道与 AG-UI 标准事件流通道并行；前端可在浏览器中独立调试 |
+| 通信协议 | REST + SSE | 对话走 AG-UI 标准事件流（`POST /api/agui/run`）；前端可在浏览器中独立调试 |
 | 分发打包 | jpackage（JDK 21 内置） | 以 `app-image` 形式产出自带 JRE 的绿色目录 |
 
 ## 系统架构
@@ -53,7 +53,7 @@
 ┌───────────────────────── FastAgent.exe（单进程） ─────────────────────────┐
 │                                                                          │
 │  ┌─ JavaFX 应用线程 ──────────────────────────────────────────────┐     │
-│  │  Stage「办公智能体」（原生窗口，可拖动 / 最小化 / 关闭）        │     │
+│  │  Stage「JAgent」（原生窗口，可拖动 / 最小化 / 关闭）            │     │
 │  │    └─ Scene                                                    │     │
 │  │         └─ WebView 控件（内嵌 WebKit）                          │     │
 │  │              └─ Vue 3 页面：会话侧栏 │ 消息区 │ 文件区 │ 配置中心 │     │
@@ -83,7 +83,7 @@
 │   │   ├── auth/                登录与令牌管理
 │   │   ├── workspace/           工作空间登记与会话索引
 │   │   ├── agent/               AgentScope 装配（HarnessAgent 构建、提示词）
-│   │   ├── service/             SSE 流式对话、AG-UI 事件流、运行统计
+│   │   ├── service/             对话编排、AG-UI 事件流、运行统计
 │   │   ├── model/ config/       模型配置与系统提示词
 │   │   ├── artifact/            交付物与文件引用
 │   │   ├── web/                 REST 控制器

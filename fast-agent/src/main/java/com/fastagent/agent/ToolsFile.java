@@ -28,11 +28,20 @@ public class ToolsFile {
     /**
      * 是否允许 agent 执行本机 shell 命令。
      *
-     * <p><b>默认为否</b>：agent 能执行任意本机命令，对桌面应用来说这个默认值太激进。
-     * 但确实有用（让 agent 自己删误建的文件、跑构建脚本、确认自己所在目录），
-     * 所以在界面上留了开关。
+     * <p><b>默认为是</b>：没有它 agent 连自己「当前在哪个目录」都不知道（{@code pwd} 都跑不了），
+     * 也没法删掉自己误建的文件、跑不了构建脚本；而这些正是办公助手最常被要求做的事。
+     * 代价是它能在本机执行任意命令 —— 不想给就在界面上关掉
+     * （「配置中心 → 工具 → Shell 命令执行」）。
      */
-    private boolean shellEnabled = false;
+    private boolean shellEnabled = true;
+
+    /**
+     * 文件工具能触及的范围，见 {@link FileAccess}。默认 {@link FileAccess#MACHINE}。
+     *
+     * <p>放在这个文件里是因为它与 {@link #shellEnabled} 同属「能力开关」，都由
+     * {@link com.fastagent.agent.AgentService} 在<b>构建期</b>装配（改完要重建 agent 才生效）。
+     */
+    private FileAccess fileAccess = FileAccess.MACHINE;
 
     public ToolsConfig toToolsConfig() {
         ToolsConfig c = new ToolsConfig();
@@ -72,5 +81,13 @@ public class ToolsFile {
 
     public void setShellEnabled(boolean shellEnabled) {
         this.shellEnabled = shellEnabled;
+    }
+
+    public FileAccess getFileAccess() {
+        return fileAccess;
+    }
+
+    public void setFileAccess(FileAccess fileAccess) {
+        this.fileAccess = fileAccess;
     }
 }

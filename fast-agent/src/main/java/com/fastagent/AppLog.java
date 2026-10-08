@@ -22,7 +22,6 @@ public final class AppLog {
 
     private static RandomAccessFile file;
     private static Path path;
-    private static Path dir;
 
     private AppLog() {
     }
@@ -39,20 +38,11 @@ public final class AppLog {
             file = new RandomAccessFile(f.toFile(), "rw");
             file.seek(file.length());
             path = f;
-            dir = target;
             rotateIfNeeded();
         } catch (IOException e) {
             System.err.println("[AppLog] 日志文件初始化失败: " + e);
         }
         return path;
-    }
-
-    public static Path path() {
-        return path;
-    }
-
-    public static Path dir() {
-        return dir;
     }
 
     public static void info(String format, Object... args) {

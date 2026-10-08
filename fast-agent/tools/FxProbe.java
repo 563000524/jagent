@@ -124,9 +124,9 @@ public class FxProbe {
         }
 
         // 错误分支：空消息必须 400 + JSON，前端才能 catch 到可读原因
-        HttpResponse<String> res = post(port, "/api/chat/stream", "{\"sessionId\":\"\",\"text\":\"\"}");
+        HttpResponse<String> res = post(port, "/api/agui/run", "{\"text\":\"\"}");
         if (res == null) {
-            fail("POST /api/chat/stream 无响应");
+            fail("POST /api/agui/run 无响应");
         } else if (res.statusCode() != 400) {
             fail("空消息应返回 400，实际 " + res.statusCode());
         } else if (!res.body().contains("message")) {

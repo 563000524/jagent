@@ -2,8 +2,10 @@
 import { ref, onMounted } from 'vue'
 import { api, logFrontend } from '../api/bridge'
 import { confirmDialog } from '../utils/confirm'
+import BrandMark from '../components/BrandMark.vue'
 
-const props = defineProps({
+// 模板里直接用 user，不需要把返回值存下来
+defineProps({
   user: { type: Object, default: null }
 })
 const emit = defineEmits(['open', 'logout', 'config'])
@@ -108,8 +110,8 @@ onMounted(refresh)
   <div class="ws-page">
     <header class="ws-topbar">
       <div class="ws-topbar-left">
-        <span class="logo">AI</span>
-        <span class="topbar-title">办公智能体</span>
+        <BrandMark :size="24" />
+        <span class="topbar-title">JAgent</span>
       </div>
       <div class="ws-topbar-right">
         <span class="user-tag">{{ user?.userId || '未登录' }}</span>

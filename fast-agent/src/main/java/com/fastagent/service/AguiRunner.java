@@ -6,6 +6,7 @@ import io.agentscope.core.agui.adapter.AguiAdapterConfig;
 import io.agentscope.core.agui.adapter.AguiAgentAdapter;
 import io.agentscope.core.agui.event.AguiEvent;
 import io.agentscope.core.agui.model.AguiMessage;
+import io.agentscope.core.agui.model.AguiResume;
 import io.agentscope.core.agui.model.RunAgentInput;
 import reactor.core.publisher.Flux;
 
@@ -77,12 +78,47 @@ public final class AguiRunner {
      */
     public static Flux<AguiEvent> run(Agent agent, String threadId, String runId, String text,
                                       String userId, String sessionId, Map<String, Object> extra) {
-        RunAgentInput input = RunAgentInput.builder()
+        return run(agent, threadId, runId, text, userId, sessionId, extra, null, null);
+    }
+
+    /**
+     * 发起一轮 AG-UI run，或恢复被 {@code INTERRUPT} 打断的那一轮。
+     *
+     * <p>恢复（resume）时的请求形状与普通 run 不同：
+     * <ul>
+     *   <li>{@code messages} 为空 —— 用户没有新输入，发的是「对中断的答复」；
+     *   <li>{@code resume} 里每项是 {@code {interruptId, status, payload}}，
+     *       其中 payload 形如 {@code {"approved":true}}（授权确认）或
+     *       {@code {"approved":true,"editedArgs":{...}}}（带表单答案）；</li>
+     *   <li>会话里<b>待确认的工具调用</b>必须一并带进 RuntimeContext（键
+     *       {@code agui.resume.interrupts}），否则适配器认不出这是哪个中断，
+     *       核心层也会报「ConfirmResult 不匹配任何待处理工具调用」。这些中断事件
+     *       由调用方在收到 {@code INTERRUPT} 时缓存，见
+     *       {@code ChatService.pendingInterrupts}。</li>
+     * </ul>
+     * 这三件事官方是 {@code AguiRequestProcessor} + 包内可见的 {@code AguiResumeCoordinator}
+     * 做的；本工程直接用适配器，所以自己来（键名取自 {@link AguiAgentAdapter} 的公开常量）。
+     *
+     * @param resume             恢复项；为空或 null 表示这是普通一轮
+     * @param pendingInterrupts  interruptId → 之前收到的 INTERRUPT 事件
+     */
+    public static Flux<AguiEvent> run(Agent agent, String threadId, String runId, String text,
+                                      String userId, String sessionId, Map<String, Object> extra,
+                                      List<AguiResume> resume,
+                                      Map<String, AguiEvent.Interrupt> pendingInterrupts) {
+        boolean resuming = resume != null && !resume.isEmpty();
+
+        RunAgentInput.Builder input = RunAgentInput.builder()
                 .threadId(threadId)
-                .runId(runId)
-                // 只放本轮这一条：历史由服务端会话状态维护，见类注释
-                .messages(List.of(AguiMessage.userMessage("msg-" + runId, text)))
-                .build();
+                .runId(runId);
+        // 只放本轮这一条：历史由服务端会话状态维护，见类注释。
+        // 恢复轮不带用户消息 —— 正文接着上一轮的半截回答往下写。
+        if (!resuming && text != null && !text.isBlank()) {
+            input.messages(List.of(AguiMessage.userMessage("msg-" + runId, text)));
+        }
+        if (resuming) {
+            input.resume(resume);
+        }
 
         RuntimeContext.Builder ctx = RuntimeContext.builder()
                 .userId(userId)
@@ -90,8 +126,11 @@ public final class AguiRunner {
         if (extra != null) {
             extra.forEach(ctx::put);
         }
+        if (pendingInterrupts != null && !pendingInterrupts.isEmpty()) {
+            ctx.put(AguiAgentAdapter.RUNTIME_CONTEXT_RESUME_INTERRUPTS_KEY, pendingInterrupts);
+        }
 
         // adapter 是无状态的（只持有 agent 引用与几个转换器），每轮新建即可
-        return new AguiAgentAdapter(agent, CONFIG).run(input, ctx.build());
+        return new AguiAgentAdapter(agent, CONFIG).run(input.build(), ctx.build());
     }
 }

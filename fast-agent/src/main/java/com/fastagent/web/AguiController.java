@@ -5,6 +5,7 @@ import com.fastagent.auth.AuthSupport;
 import com.fastagent.service.ChatService;
 import io.agentscope.core.agui.encoder.AguiEventEncoder;
 import io.agentscope.core.agui.event.AguiEvent;
+import io.agentscope.core.agui.model.AguiResume;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -20,13 +21,12 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * AG-UI 协议的对话入口。
+ * AG-UI 协议的对话入口 —— 本项目**唯一**的对话通道。
  *
- * <p>与 {@link ChatController#stream} 并存：那是早期的自定义事件协议
- * （{@code start} / {@code delta} / {@code done} / {@code error}），这里是
- * <a href="https://docs.ag-ui.com">AG-UI</a> 标准事件流
+ * <p>事件流是 <a href="https://docs.ag-ui.com">AG-UI</a> 标准事件
  * （{@code RUN_*} / {@code TEXT_MESSAGE_*} / {@code TOOL_CALL_*} / {@code REASONING_*} …）。
- * 两者共用 {@link ChatService} 的会话准备、模型解析、状态快照与停止生成。
+ * 停止生成与状态快照在 {@link ChatController}（{@code /api/chat/stop}、{@code /api/chat/snapshot}），
+ * 会话准备、模型解析、快照维护都在 {@link ChatService}。
  *
  * <p><b>请求体</b>按 AG-UI 的 {@code RunAgentInput} 形态接收，并额外容忍两个便捷字段
  * （便于自研前端少绕一层）：
@@ -80,13 +80,16 @@ public class AguiController {
         if (text == null || text.isBlank()) {
             text = lastUserText(body.get("messages"));
         }
+        // 恢复被中断的那一轮（工具授权确认 / ask_user 作答）时走这条路：没有新消息，只有答复
+        List<AguiResume> resume = resumes(body.get("resume"));
 
         // 0L = 不超时。Spring 默认 30s 会强制断开长回答。
         SseEmitter emitter = new SseEmitter(0L);
 
         // 校验与准备在这里同步完成，失败会直接抛给 GlobalExceptionHandler
-        Flux<AguiEvent> events = chatService.startAguiRun(workspaceId, userId, threadId,
-                text, modelId, runId);
+        Flux<AguiEvent> events = resume.isEmpty()
+                ? chatService.startAguiRun(workspaceId, userId, threadId, text, modelId, runId)
+                : chatService.startAguiResume(workspaceId, userId, threadId, modelId, runId, resume);
         String finalRunId = runId;
         String finalThreadId = threadId;
 
@@ -142,8 +145,7 @@ public class AguiController {
     }
 
     /** 从 AG-UI 的 messages 里取最后一条 user 消息的文本 */
-    private static String lastUserText(Object messages) {
-        if (!(messages instanceof List<?> list)) {
+    private static String lastUserText(Object messages) {        if (!(messages instanceof List<?> list)) {
             return null;
         }
         for (int i = list.size() - 1; i >= 0; i--) {
@@ -194,6 +196,34 @@ public class AguiController {
     private static Map<String, Object> castMap(Map<?, ?> m) {
         Map<String, Object> out = new java.util.LinkedHashMap<>();
         m.forEach((k, v) -> out.put(String.valueOf(k), v));
+        return out;
+    }
+
+    /**
+     * 解析请求体里的 {@code resume}：AG-UI 标准的「对中断的答复」列表。
+     *
+     * <p>形状：{@code [{"interruptId":"...","status":"resolved|cancelled","payload":{...}}]}。
+     * 解析不出（非数组、缺 interruptId）的项直接丢掉 —— 交给核心层校验契约没有意义，
+     * 前端只要漏传一次就会拿到 500，不如在这里静默容错。
+     */
+    private static List<AguiResume> resumes(Object raw) {
+        if (!(raw instanceof List<?> list) || list.isEmpty()) {
+            return List.of();
+        }
+        List<AguiResume> out = new java.util.ArrayList<>();
+        for (Object item : list) {
+            if (!(item instanceof Map<?, ?> m)) {
+                continue;
+            }
+            String id = str(m.get("interruptId"));
+            if (id == null || id.isBlank()) {
+                continue;
+            }
+            String status = str(m.get("status"));
+            out.add(new AguiResume(id,
+                    status == null || status.isBlank() ? AguiResume.STATUS_RESOLVED : status,
+                    m.get("payload")));
+        }
         return out;
     }
 }

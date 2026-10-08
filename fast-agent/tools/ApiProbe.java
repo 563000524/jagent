@@ -117,10 +117,12 @@ public class ApiProbe {
         Res noauth = get(base + "/api/workspaces/" + wsId, "invalid-token-xxx");
         expect("无效 token 被拒 → 401", noauth.status == 401, "status=" + noauth.status);
 
-        // 14) 未配 Key 时发消息应返回 400 + 可读原因（而非空流）
+        // 14) 空消息发对话应返回 400 + 可读原因（而非空流）
+        //     走 AG-UI 入口（唯一的对话通道）：校验在订阅前同步完成，响应还没提交就抛 400
         if (sid != null) {
-            Res chat = post(base + "/api/chat/stream",
-                    "{\"workspaceId\":\"" + wsId + "\",\"sessionId\":\"" + sid + "\",\"text\":\"\"}", token);
+            Res chat = post(base + "/api/agui/run",
+                    "{\"threadId\":\"" + sid + "\",\"runId\":\"probe\",\"text\":\"\","
+                            + "\"forwardedProps\":{\"workspaceId\":\"" + wsId + "\"}}", token);
             expect("空消息 → 400 + message", chat.status == 400 && chat.body.contains("message"),
                     "status=" + chat.status + " body=" + brief(chat.body));
         }

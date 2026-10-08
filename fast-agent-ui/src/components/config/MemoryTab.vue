@@ -10,7 +10,7 @@ const busy = ref(false)
 const error = ref('')
 const notice = ref('')
 
-const emit = defineEmits(['dirty', 'saved'])
+const emit = defineEmits(['dirty'])
 
 async function load() {
   loading.value = true
@@ -37,7 +37,6 @@ async function save() {
     content.value = r.content || ''
     notice.value = '已保存，所有会话立即生效'
     emit('dirty', false)
-    emit('saved')
   } catch (e) {
     error.value = String(e?.message || e)
   } finally {

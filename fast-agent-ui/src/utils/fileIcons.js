@@ -133,7 +133,7 @@ function extOf(name) {
 }
 
 /** 文件名 → 图标类型（java / word / excel / … / file） */
-export function iconType(name) {
+function iconType(name) {
   return TYPE_BY_EXT[extOf(name)] || 'file'
 }
 

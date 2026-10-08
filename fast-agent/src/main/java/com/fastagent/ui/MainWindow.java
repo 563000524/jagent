@@ -7,6 +7,7 @@ import javafx.concurrent.Worker;
 import javafx.scene.Scene;
 import javafx.scene.control.Alert;
 import javafx.scene.control.ButtonType;
+import javafx.scene.image.Image;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyCodeCombination;
 import javafx.scene.input.KeyCombination;
@@ -102,7 +103,19 @@ public class MainWindow extends Application {
         DirectoryPicker.setOwner(stage);
         FileSaveDialog.setOwner(stage);
 
-        stage.setTitle("办公智能体");
+        stage.setTitle("JAgent");
+        // 窗口 / 任务栏图标。JavaFX 只吃位图（不支持 SVG），所以这份 256px 的 PNG 是
+        // 由同一份矢量标（前端 components/BrandMark.vue）导出后放进 resources 的。
+        // 加载失败不算致命，记一条日志继续跑。
+        try (var icon = MainWindow.class.getResourceAsStream("/icon.png")) {
+            if (icon != null) {
+                stage.getIcons().add(new Image(icon));
+            } else {
+                AppLog.warn("窗口图标 icon.png 不在 classpath 里，跳过");
+            }
+        } catch (Exception e) {
+            AppLog.warn("加载窗口图标失败（忽略）: %s", e.getMessage());
+        }
         stage.setScene(scene);
         stage.setMinWidth(920);
         stage.setMinHeight(620);

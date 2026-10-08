@@ -116,8 +116,34 @@ public class SessionService {
         return found;
     }
 
-    public void delete(String userId, String workspaceId, String sessionId) {
+    /**
+     * 记录该会话是否「允许完全访问」（跳过一切确认）。
+     *
+     * <p>和模型一样记在会话索引上：下次进入这个会话时恢复，前端输入区那个勾选框就是它。
+     *
+     * @return 更新后的会话；会话不存在时返回 {@code null}
+     */
+    public SessionInfo setFullAccess(String userId, String workspaceId, String sessionId,
+                                     boolean fullAccess) {
         List<SessionInfo> all = load(userId, workspaceId);
+        SessionInfo found = null;
+        for (SessionInfo s : all) {
+            if (s.getSessionId().equals(sessionId)) {
+                found = s;
+                break;
+            }
+        }
+        if (found == null) {
+            return null;
+        }
+        found.setFullAccess(fullAccess);
+        save(userId, workspaceId, all);
+        AppLog.info("会话完全访问已%s: workspace=%s session=%s",
+                fullAccess ? "开启" : "关闭", workspaceId, sessionId);
+        return found;
+    }
+
+    public void delete(String userId, String workspaceId, String sessionId) {        List<SessionInfo> all = load(userId, workspaceId);
         all.removeIf(s -> s.getSessionId().equals(sessionId));
         save(userId, workspaceId, all);
         AppLog.info("删除会话索引: workspace=%s session=%s", workspaceId, sessionId);
@@ -128,18 +154,6 @@ public class SessionService {
                 .filter(s -> s.getSessionId().equals(sessionId))
                 .findFirst()
                 .orElse(null);
-    }
-
-    public void rename(String userId, String workspaceId, String sessionId, String title) {
-        List<SessionInfo> all = load(userId, workspaceId);
-        all.stream()
-                .filter(s -> s.getSessionId().equals(sessionId))
-                .findFirst()
-                .ifPresent(s -> {
-                    s.setTitle(title);
-                    s.setUpdatedAt(OffsetDateTime.now());
-                });
-        save(userId, workspaceId, all);
     }
 
     // ---------- 内部 ----------

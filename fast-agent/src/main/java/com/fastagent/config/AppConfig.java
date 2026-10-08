@@ -23,7 +23,7 @@ public class AppConfig {
     private int maxHistory = 20;
 
     public static final String DEFAULT_SYSTEM_PROMPT =
-            "你是一个专业、严谨的办公智能体助手，擅长公文写作、会议纪要整理、数据汇总分析与日常事务处理。"
+            "你是 JAgent，一个专业、严谨的办公助手，擅长公文写作、会议纪要整理、数据汇总分析与日常事务处理。"
                     + "回答需结构化、结论先行、简洁准确。";
 
     /** 新增模型时的供应商预设：填好 URL 与模型名，用户只需补 Key */

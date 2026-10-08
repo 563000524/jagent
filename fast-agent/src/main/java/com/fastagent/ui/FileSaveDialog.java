@@ -37,10 +37,6 @@ public final class FileSaveDialog {
         owner = window;
     }
 
-    public static boolean available() {
-        return owner != null;
-    }
-
     /**
      * 弹出保存框，返回用户选中的绝对路径；用户取消返回 {@code null}。
      *

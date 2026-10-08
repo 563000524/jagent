@@ -180,8 +180,9 @@ public class ConfigProbe {
                 "status=" + rel.status + " body=" + brief(rel.body));
 
         // ---------- 没配模型时必须给出可读提示 ----------
-        Res noModel = post("/api/chat/stream",
-                "{\"workspaceId\":\"" + wsId + "\",\"sessionId\":\"\",\"text\":\"hi\"}", token);
+        Res noModel = post("/api/agui/run",
+                "{\"threadId\":\"\",\"runId\":\"probe\",\"text\":\"hi\","
+                        + "\"forwardedProps\":{\"workspaceId\":\"" + wsId + "\"}}", token);
         expect("未配置模型时对话被拒 → 400 且提示模型",
                 noModel.status == 400 && noModel.body.contains("模型"),
                 "status=" + noModel.status + " body=" + brief(noModel.body));
@@ -390,13 +391,16 @@ public class ConfigProbe {
                 "body=" + brief(tl.body));
         expect("内置工具已枚举（非空）", tl.body.contains("\"source\":\"内置\""), "body=" + brief(tl.body));
         expect("工具默认全部启用", tl.body.contains("\"enabled\":true"), "body=" + brief(tl.body));
-        expect("工具配置里带 shellEnabled（默认关闭）",
-                tl.body.contains("\"shellEnabled\":false"), "body=" + brief(tl.body));
+        expect("工具配置里带 shellEnabled（默认开启）",
+                tl.body.contains("\"shellEnabled\":true"), "body=" + brief(tl.body));
+        expect("工具配置里带 fileAccess（默认 MACHINE）",
+                tl.body.contains("\"fileAccess\":\"MACHINE\""), "body=" + brief(tl.body));
 
         // shell 开关：这个字段 AgentScope 的 ToolsConfig 里没有，曾被「转成 ToolsConfig 再转回来」
         // 的路径丢过一次，所以专门验一遍「能存、能读回、能落盘」
         Res tSaved = put("/api/global/tools",
-                "{\"allow\":[],\"deny\":[\"execute\",\"web_search\"],\"mcpServers\":{},\"shellEnabled\":true}", token);
+                "{\"allow\":[],\"deny\":[\"execute\",\"web_search\"],\"mcpServers\":{},"
+                        + "\"shellEnabled\":true,\"fileAccess\":\"HOME\"}", token);
         expect("保存工具配置成功", tSaved.status == 200, "body=" + brief(tSaved.body));
         JsonNode toolsJson = JSON.readTree(dataDir.resolve("tool/tools.json").toFile());
         expect("tools.json 三个键都在（空集合不被省略）",
@@ -418,10 +422,24 @@ public class ConfigProbe {
         expect("shellEnabled 已落盘",
                 JSON.readTree(dataDir.resolve("tool/tools.json").toFile()).path("shellEnabled").asBoolean(false),
                 JSON.readTree(dataDir.resolve("tool/tools.json").toFile()).toString());
+        expect("fileAccess 能读回（存 HOME 后返回 HOME）",
+                tSaved.body.contains("\"fileAccess\":\"HOME\""), "body=" + brief(tSaved.body));
+        expect("fileAccess 已落盘",
+                "HOME".equals(JSON.readTree(dataDir.resolve("tool/tools.json").toFile())
+                        .path("fileAccess").asText(null)),
+                JSON.readTree(dataDir.resolve("tool/tools.json").toFile()).toString());
+        // 写坏的值要能容错回落，而不是让整个 tools.json 解析失败（那会连 deny / shell 一起丢）
+        Res tBad = put("/api/global/tools",
+                "{\"allow\":[],\"deny\":[],\"mcpServers\":{},\"shellEnabled\":true,"
+                        + "\"fileAccess\":\"nonsense\"}", token);
+        expect("fileAccess 写坏时回落成 MACHINE",
+                tBad.status == 200 && tBad.body.contains("\"fileAccess\":\"MACHINE\""),
+                "body=" + brief(tBad.body));
 
-        // 复位成关闭，不影响后续语义
+        // 复位成默认（shell 开 + 本机全部），不影响后续语义
         put("/api/global/tools",
-                "{\"allow\":[],\"deny\":[\"execute\",\"web_search\"],\"mcpServers\":{},\"shellEnabled\":false}", token);
+                "{\"allow\":[],\"deny\":[\"execute\",\"web_search\"],\"mcpServers\":{},"
+                        + "\"shellEnabled\":true,\"fileAccess\":\"MACHINE\"}", token);
 
         // ---------- 通用设置 ----------
         Res cfg = get("/api/config", token);

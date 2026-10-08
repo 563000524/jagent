@@ -3,7 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../../api/bridge'
 import { confirmDialog } from '../../utils/confirm'
 
-const emit = defineEmits(['dirty', 'saved'])
+const emit = defineEmits(['dirty'])
 
 const models = ref([])
 const activeId = ref('')
@@ -126,7 +126,6 @@ async function save() {
     originalId.value = ''
     emit('dirty', false)
     await load()
-    emit('saved')
     notice.value = wasNew ? '模型已新增' : renamed ? '已保存（模型名已修改）' : '模型已保存'
   } catch (e) {
     error.value = String(e?.message || e)
@@ -141,7 +140,6 @@ async function activate(id) {
   try {
     await api.activateModel(id)
     await load()
-    emit('saved')
     notice.value = '已设为默认模型（新会话默认用它）'
   } catch (e) {
     error.value = String(e?.message || e)
@@ -164,7 +162,6 @@ async function move(index, delta) {
     const r = await api.reorderModels(ids)
     models.value = r.models || []
     activeId.value = r.activeId || ''
-    emit('saved')
     notice.value = '优先级已调整'
   } catch (e) {
     error.value = String(e?.message || e)
@@ -186,7 +183,6 @@ async function remove(m) {
     const r = await api.deleteModel(m.id)
     models.value = r.models || []
     activeId.value = r.activeId || ''
-    emit('saved')
     notice.value = '已删除'
   } catch (e) {
     error.value = String(e?.message || e)

@@ -2,14 +2,16 @@
 import { computed, onMounted, ref } from 'vue'
 import { api } from '../../api/bridge'
 
-const emit = defineEmits(['dirty', 'saved'])
+const emit = defineEmits(['dirty'])
 
 const path = ref('')
 const tools = ref([])
 const allowText = ref('')
 const mcpText = ref('{\n}')
-/** 是否允许 agent 执行本机命令（默认关） */
-const shellEnabled = ref(false)
+/** 是否允许 agent 执行本机命令（默认开） */
+const shellEnabled = ref(true)
+/** 文件工具的访问范围（默认本机全部） */
+const fileAccess = ref('MACHINE')
 const loading = ref(true)
 const busy = ref(false)
 const error = ref('')
@@ -32,6 +34,7 @@ async function load() {
     allowText.value = (cfg.allow || []).join(', ')
     mcpText.value = JSON.stringify(cfg.mcpServers || {}, null, 2)
     shellEnabled.value = !!cfg.shellEnabled
+    fileAccess.value = cfg.fileAccess || 'MACHINE'
     const map = {}
     for (const t of tools.value) {
       map[t.name] = t.enabled
@@ -54,6 +57,18 @@ function toggleShell() {
   emit('dirty', true)
 }
 
+/** 文件访问范围的可选项：值必须与后端 FileAccess 枚举名一致 */
+const accessOptions = [
+  { value: 'WORKSPACE', label: '仅工作空间', desc: '只能读写项目现场与 agent 数据目录（最严）' },
+  { value: 'HOME', label: '加用户主目录', desc: '再加上桌面 / 文档 / 下载所在的用户主目录' },
+  { value: 'MACHINE', label: '本机全部', desc: '再加上本机所有盘符（默认；等价于不限制文件工具）' }
+]
+
+function setFileAccess(value) {
+  fileAccess.value = value
+  emit('dirty', true)
+}
+
 async function save() {
   busy.value = true
   error.value = ''
@@ -73,11 +88,16 @@ async function save() {
   const deny = builtin.value.filter((t) => !checked.value[t.name]).map((t) => t.name)
 
   try {
-    const r = await api.saveTools({ allow, deny, mcpServers, shellEnabled: shellEnabled.value })
+    const r = await api.saveTools({
+      allow,
+      deny,
+      mcpServers,
+      shellEnabled: shellEnabled.value,
+      fileAccess: fileAccess.value
+    })
     tools.value = r.tools || []
     notice.value = '已保存，新的工具配置在下次对话时生效'
     emit('dirty', false)
-    emit('saved')
   } catch (e) {
     error.value = String(e?.message || e)
   } finally {
@@ -107,7 +127,7 @@ onMounted(load)
         <div class="sec-title">Shell 命令执行</div>
         <label class="chip" :class="{ off: !shellEnabled }">
           <input type="checkbox" :checked="shellEnabled" @change="toggleShell" />
-          <span>允许 agent 执行本机命令（默认关闭）</span>
+          <span>允许 agent 执行本机命令（默认开启）</span>
         </label>
         <p class="tip">
           关闭时 agent <b>不能执行任何命令，也就没有「删除文件」的能力</b>，同时不知道自己
@@ -118,8 +138,37 @@ onMounted(load)
       </section>
 
       <section>
+        <div class="sec-title">文件访问范围</div>
+        <div class="radios">
+          <label v-for="o in accessOptions" :key="o.value" class="radio">
+            <input
+              type="radio"
+              name="fileAccess"
+              :value="o.value"
+              :checked="fileAccess === o.value"
+              @change="setFileAccess(o.value)"
+            />
+            <span class="radio-label">{{ o.label }}</span>
+            <span class="radio-desc">{{ o.desc }}</span>
+          </label>
+        </div>
+        <p class="tip">
+          指文件工具（读写 / 检索）能碰到的范围，<b>超出范围会直接报「不在允许的根目录内」</b>。
+          shell 是真实进程、本来就能越出这个范围，所以关闭 shell 时这一项才真正构成边界。
+          改动<b>下次对话生效</b>。
+        </p>
+      </section>
+
+      <section>
         <div class="sec-title">内置工具（{{ builtin.length }}）</div>
-        <p class="tip">取消勾选即写入 deny 列表；不勾选任何一项等价于全部启用。</p>
+        <p class="tip">
+          取消勾选即写入 deny 列表，该工具会<b>真的从工具集里移除</b>（模型看不见）；
+          不勾选任何一项等价于全部启用。
+          <br />
+          其中 <code>ask_user</code>（信息不足时向你提问）与 <code>deliver_file</code>（交付成品文件）
+          是本应用自己注册的工具，不是框架内置的。关掉 <code>ask_user</code> 只是「不再提问」，
+          工具授权确认不受影响 —— 那一项在对话框的「允许完全访问」里按会话控制。
+        </p>
         <div class="chips">
           <label v-for="t in builtin" :key="t.name" class="chip" :class="{ off: !checked[t.name] }">
             <input type="checkbox" :checked="checked[t.name]" @change="toggle(t.name)" />
@@ -223,6 +272,38 @@ section {
 .chip input {
   width: auto;
   margin: 0;
+}
+
+.radios {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* 注意：style.css 里全局 input{width:100%} 会命中 radio，
+   必须显式收回宽度，否则「圆点 + 文字」的 flex 行里文字会被挤成 0 宽 */
+.radio {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+/* 全局已把 radio/checkbox 的 width:100% 收回（style.css 里那条注释就是为此），
+   这里只补对齐：flex 行是 baseline，圆点自己居中更好看 */
+.radio input {
+  align-self: center;
+}
+
+.radio-label {
+  color: var(--text);
+  flex: none;
+}
+
+.radio-desc {
+  color: var(--text-3);
+  font-size: 11.5px;
 }
 
 .mono {

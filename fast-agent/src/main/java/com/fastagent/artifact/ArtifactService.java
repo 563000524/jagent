@@ -44,9 +44,8 @@ import java.util.stream.Stream;
  * <p><b>为什么存副本而不是引用原文件</b>：原文件可能被后续 {@code edit_file} 改掉、
  * 或被用户删掉，引用会让卡片失效；副本也让下载接口不必去碰用户的项目目录。
  *
- * <p><b>注意</b>：{@code deliver()} 拿不到「当前工作空间」——它只收到 {@link RuntimeContext}，
- * 而自有 SSE 通道构造的 context 里没有 workspaceId。所以由 {@link #beginRun} 在每轮开始前
- * 显式登记，{@code deliver()} 再按 {@code (userId, sessionId)} 查回来。
+ * <p><b>注意</b>：{@code deliver()} 拿不到可靠的「当前工作空间」——它只收到 {@link RuntimeContext}。
+ * 所以由 {@link #beginRun} 在每轮开始前显式登记，{@code deliver()} 再按 {@code (userId, sessionId)} 查回来。
  */
 @Service
 public class ArtifactService implements ArtifactDeliveryTarget {
@@ -175,7 +174,7 @@ public class ArtifactService implements ArtifactDeliveryTarget {
     /**
      * 每轮对话开始前登记「这个会话属于哪个工作空间」。
      *
-     * <p>两条通道（自有 SSE / AG-UI）都要调；不登记的话交付出来的文件没有 workspaceId
+     * <p>发起一轮之前都要调；不登记的话交付出来的文件没有 workspaceId
      * （不影响下载，只影响排查时看不清来源）。
      */
     public void beginRun(String userId, String workspaceId, String sessionId) {

@@ -45,10 +45,6 @@ public class AssetService {
 
     // ---------- 路径 ----------
 
-    public String agentDir(String userId) {
-        return UserPaths.of(userId).root().toString();
-    }
-
     public Map<String, String> paths(String userId) {
         UserPaths p = UserPaths.of(userId);
         p.ensureLayout();
@@ -110,7 +106,7 @@ public class AssetService {
      *
      * <p>缺失时先补一次目录再试；仍缺失或解析失败都返回 {@code null}，
      * 而不是抛异常 —— 手工改坏 tools.json 不应该让整个应用起不来。
-     * 调用方拿到 null 时按「默认工具集 + shell 关闭」处理。
+     * 调用方拿到 null 时按「默认工具集 + shell 开 + 文件访问 MACHINE」处理。
      */
     public ToolsFile toolsFile(String userId) {
         UserPaths paths = UserPaths.of(userId);
@@ -133,6 +129,16 @@ public class AssetService {
     public ToolsConfig toolsConfig(String userId) {
         ToolsFile f = toolsFile(userId);
         return f == null ? null : f.toToolsConfig();
+    }
+
+    /**
+     * 文件工具的访问范围。文件缺失 / 字段写坏都回落到默认值（{@link FileAccess#MACHINE}）。
+     *
+     * <p>给 {@link AgentService} 构建期装配沙箱根用 —— 沙箱是构建期定的，改完要重建 agent。
+     */
+    public FileAccess fileAccess(String userId) {
+        ToolsFile f = toolsFile(userId);
+        return f == null || f.getFileAccess() == null ? FileAccess.MACHINE : f.getFileAccess();
     }
 
     /**
@@ -184,6 +190,10 @@ public class AssetService {
      *
      * <p>与用户无关，因此不按用户缓存。临时目录放在数据根下（{@code ~/.jagent/.tmp-toolprobe}），
      * 不污染任何一个用户目录。
+     *
+     * <p>临时 agent 是<b>裸的</b>（没有 {@code .toolkit(...)}），所以它只看得见 harness 自带
+     * 的那批工具；本工程自己注册的 {@code deliver_file} / {@code ask_user} 必须另外并进来，
+     * 否则面板会漏掉两个真实存在的工具（用户也就无法在这里关掉 {@code ask_user}）。
      */
     public List<String> builtinToolNames() {
         List<String> cached = builtinTools;
@@ -195,6 +205,8 @@ public class AssetService {
                 return builtinTools;
             }
             List<String> names = new ArrayList<>();
+            // 本工程自有工具：与 AgentService 的注册清单同源，不会跑偏
+            names.addAll(AgentService.ownToolNames());
             Path tmp = AppPaths.baseDir().resolve(".tmp-toolprobe");
             try {
                 Files.createDirectories(tmp.resolve("ws"));

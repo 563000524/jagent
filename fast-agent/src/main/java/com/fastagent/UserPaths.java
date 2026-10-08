@@ -156,7 +156,8 @@ public final class UserPaths {
               "allow": [],
               "deny": [],
               "mcpServers": {},
-              "shellEnabled": false
+              "shellEnabled": true,
+              "fileAccess": "MACHINE"
             }
             """;
 

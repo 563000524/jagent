@@ -97,6 +97,23 @@ select:focus {
   box-shadow: 0 0 0 3px rgba(47, 107, 255, 0.12);
 }
 
+/*
+ * 单选 / 多选不是文本框：上面的 input 规则会一起命中它们，其中 width:100% 尤其致命 ——
+ * 在「圆点 + 文字」这种 flex 行里，输入框撑满整行、文字被 flex-shrink 压成 0 宽，
+ * 表现就是选项只剩圆点、标签全空白（实测踩过）。
+ * 必须放在 :focus 规则之后，否则聚焦时的 box-shadow 会重新加上。
+ */
+input[type='radio'],
+input[type='checkbox'] {
+  width: auto;
+  flex: none;
+  padding: 0;
+  margin: 0;
+  background: none;
+  border: none;
+  box-shadow: none;
+}
+
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;

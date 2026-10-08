@@ -1,6 +1,7 @@
 <script setup>
 import { ref, onMounted } from 'vue'
 import { api, setToken, logFrontend } from '../api/bridge'
+import BrandMark from '../components/BrandMark.vue'
 
 const emit = defineEmits(['logged'])
 
@@ -45,8 +46,8 @@ onMounted(() => {
   <div class="login-wrap">
     <form class="login-card" @submit.prevent="submit">
       <div class="login-brand">
-        <span class="logo">AI</span>
-        <span class="login-title">办公智能体</span>
+        <BrandMark :size="28" />
+        <span class="login-title">JAgent</span>
       </div>
       <p class="login-sub">请登录后使用</p>
 

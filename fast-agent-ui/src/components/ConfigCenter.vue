@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, ref } from 'vue'
+import { ref } from 'vue'
 import { confirmDialog } from '../utils/confirm'
 import ModelTab from './config/ModelTab.vue'
 import MemoryTab from './config/MemoryTab.vue'
@@ -7,7 +7,7 @@ import SkillsTab from './config/SkillsTab.vue'
 import ToolsTab from './config/ToolsTab.vue'
 import GeneralTab from './config/GeneralTab.vue'
 
-const emit = defineEmits(['close', 'saved'])
+const emit = defineEmits(['close'])
 
 const tabs = [
   { key: 'model', label: '模型配置', comp: ModelTab },
@@ -19,7 +19,6 @@ const tabs = [
 
 const active = ref('model')
 const dirty = ref(false)
-const paths = ref(null)
 
 /** 子面板报告「有未保存改动」，关窗前提醒一下 */
 function markDirty(v) {
@@ -37,8 +36,6 @@ async function tryClose() {
   }
   emit('close')
 }
-
-onMounted(() => {})
 </script>
 
 <template>
@@ -64,7 +61,6 @@ onMounted(() => {})
         <component
           :is="tabs.find((t) => t.key === active).comp"
           @dirty="markDirty"
-          @saved="emit('saved', $event)"
         />
       </div>
     </div>

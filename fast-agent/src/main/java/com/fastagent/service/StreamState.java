@@ -1,5 +1,10 @@
 package com.fastagent.service;
 
+import io.agentscope.core.agui.event.AguiEvent;
+
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * 流式生成状态快照。
  *
@@ -22,6 +27,14 @@ public class StreamState {
     private int inputTokens;
     private int outputTokens;
     private int totalTokens;
+
+    /**
+     * 正在等待用户处理的中断（工具授权确认 / ask_user 提问）。
+     *
+     * <p>非空表示本轮「暂停等人」：不是失败、也不是正常结束。事件通道正常时前端
+     * 直接吃 {@code INTERRUPT} 事件，这里是给轮询兜底用的，也让前端刷新后能恢复弹框。
+     */
+    private List<AguiEvent.Interrupt> interrupts = new ArrayList<>();
 
     public StreamState() {
     }
@@ -116,5 +129,13 @@ public class StreamState {
 
     public void setTotalTokens(int totalTokens) {
         this.totalTokens = totalTokens;
+    }
+
+    public List<AguiEvent.Interrupt> getInterrupts() {
+        return interrupts;
+    }
+
+    public void setInterrupts(List<AguiEvent.Interrupt> interrupts) {
+        this.interrupts = interrupts == null ? new ArrayList<>() : interrupts;
     }
 }

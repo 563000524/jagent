@@ -67,7 +67,8 @@ public class SessionController {
         // 实例缓存键带模型，所以要用该会话记的那个模型去找它
         try {
             SessionInfo info = sessions.require(userId, workspaceId, sessionId);
-            agents.agentFor(userId, workspaceId, info == null ? null : info.getModelId())
+            agents.agentFor(userId, workspaceId, info == null ? null : info.getModelId(),
+                            info != null && info.isFullAccess())
                     .clearContext(userId, sessionId);
         } catch (Exception e) {
             // 状态清理失败不应阻止索引删除
@@ -96,6 +97,27 @@ public class SessionController {
         return s;
     }
 
+    /**
+     * 记录该会话是否「允许完全访问」—— 输入区模型选择旁边那个勾选框走这里。
+     *
+     * <p>开启后：所有工具不再弹授权确认、且模型不能再向用户提问（ask_user 工具被摘掉）。
+     */
+    @PostMapping("/{sessionId}/full-access")
+    public SessionInfo setFullAccess(@PathVariable String workspaceId,
+                                     @PathVariable String sessionId,
+                                     @RequestBody(required = false) Map<String, Object> body,
+                                     HttpServletRequest req) {
+        String userId = AuthSupport.requireUserId(req);
+        workspaces.require(userId, workspaceId);
+        Object raw = body == null ? null : body.get("fullAccess");
+        boolean fullAccess = raw instanceof Boolean b ? b : Boolean.parseBoolean(String.valueOf(raw));
+        SessionInfo s = sessions.setFullAccess(userId, workspaceId, sessionId, fullAccess);
+        if (s == null) {
+            throw new ApiException(404, "会话不存在");
+        }
+        return s;
+    }
+
     /** 会话级记录：该会话的完整对话 */
     @GetMapping("/{sessionId}/messages")
     public List<MessageView> messages(@PathVariable String workspaceId,
@@ -106,15 +128,25 @@ public class SessionController {
 
         List<MessageView> out = new ArrayList<>();
         // 对话状态按 (userId, sessionId) 存在工作空间里，与模型无关；
-        // 但实例缓存键带模型，所以按该会话记的模型取实例
+        // 但实例缓存键带模型（与完全访问开关），所以按该会话记的那套去找实例 ——
+        // 找错了会白建一个 agent（状态是共享的，读上下文不受影响）
         SessionInfo info = sessions.require(userId, workspaceId, sessionId);
         HarnessAgent agent = agents.agentFor(userId, workspaceId,
-                info == null ? null : info.getModelId());
+                info == null ? null : info.getModelId(), info != null && info.isFullAccess());
         AgentState state = agent.getDelegate().getAgentState(userId, sessionId);
         if (state == null || state.getContext() == null) {
             return out;
         }
         for (Msg m : state.getContext()) {
+            // 上下文压缩后，AgentScope 会把摘要作为一条合成的 USER 消息插在上下文最前面。
+            // 它不是用户说过的话：照原样返回，界面上就会出现「一段模型写的摘要顶掉了
+            // 用户自己的提问」，而真正被压缩掉的早期提问反倒不见了。
+            // 换成一句系统提示，至少让「早先的消息为什么不在」有个解释。
+            if (MessageView.COMPACTION_SUMMARY.equals(m.getName())) {
+                out.add(MessageView.notice("较早的对话已压缩为摘要，这里只保留最近若干条；"
+                        + "完整记录：" + compactedLog(userId, workspaceId, sessionId)));
+                continue;
+            }
             MessageView v = MessageView.of(m);
             if (v == null || v.content() == null || v.content().isBlank()) {
                 continue;
@@ -130,5 +162,18 @@ public class SessionController {
             }
         }
         return out;
+    }
+
+    /**
+     * 压缩时被归档的完整会话记录，路径相对工作空间下的 {@code .jagentspace}。
+     *
+     * <p>压缩那一刻 AgentScope 会把压缩前的完整历史另存一份（摘要正文里也是这么说的），
+     * 落点就是 {@code <userId>/agents/ws-<workspaceId>/sessions/<sessionId>.jsonl}
+     * （见 {@link com.fastagent.workspace.Workspace} 顶部注释）。这里按同一规则拼一个
+     * 相对路径给用户，至少让他知道被压缩掉的那段对话去哪找。
+     */
+    private static String compactedLog(String userId, String workspaceId, String sessionId) {
+        return ".jagentspace/" + userId + "/agents/ws-" + workspaceId
+                + "/sessions/" + sessionId + ".jsonl";
     }
 }

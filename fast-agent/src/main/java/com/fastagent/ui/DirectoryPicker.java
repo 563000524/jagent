@@ -35,11 +35,6 @@ public final class DirectoryPicker {
         owner = window;
     }
 
-    /** 是否处于桌面模式（有窗口可挂对话框） */
-    public static boolean available() {
-        return owner != null;
-    }
-
     /**
      * 弹出选择框，返回选中的绝对路径；用户取消返回 {@code null}。
      *

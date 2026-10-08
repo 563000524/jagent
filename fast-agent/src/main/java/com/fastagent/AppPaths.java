@@ -184,11 +184,4 @@ public final class AppPaths {
             return false;
         }
     }
-
-    /** 仅用于测试：重置缓存 */
-    public static synchronized void resetForTest() {
-        exeDir = null;
-        logDir = null;
-        baseDir = null;
-    }
 }

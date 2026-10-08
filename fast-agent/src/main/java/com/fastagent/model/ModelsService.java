@@ -88,16 +88,6 @@ public class ModelsService {
                 : "%s [%s] url=%s key已配置=%s".formatted(m.getName(), m.getId(), m.getUrl(), m.hasApiKey());
     }
 
-    /** id -> 展示名，供界面下拉使用 */
-    public Map<String, String> options(String userId) {
-        Map<String, String> m = new LinkedHashMap<>();
-        for (ModelEntry e : get(userId)) {
-            m.put(e.getId(), (e.getName() == null || e.getName().isBlank() ? e.getId() : e.getName())
-                    + (e.hasApiKey() ? "" : "（未配 Key）"));
-        }
-        return m;
-    }
-
     // ---------- 写 ----------
 
     /**

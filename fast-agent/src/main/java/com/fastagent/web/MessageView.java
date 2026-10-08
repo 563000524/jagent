@@ -33,6 +33,24 @@ public record MessageView(String role, String content, String reasoning,
                           int inputTokens, int outputTokens, int totalTokens,
                           long durationMs) {
 
+    /**
+     * 一条系统提示：界面要告诉用户的一句话，不是谁说的。
+     *
+     * <p>目前只有「上下文已被压缩」这一种 —— 它在会话状态里是一条合成的 USER 消息
+     * （见 {@link #COMPACTION_SUMMARY}），照原样返回会被界面渲染成用户自己提的问题。
+     */
+    public static MessageView notice(String text) {
+        return new MessageView("system", text, "", "", 0, 0, 0, 0L);
+    }
+
+    /**
+     * AgentScope 做上下文压缩时插在上下文最前面的那条合成 USER 消息的名字。
+     *
+     * <p>它的正文是「对话已被压缩」的说明加一段摘要，既不是用户说过的话，
+     * 也不是模型给用户的回答，只应作为一句系统提示出现。
+     */
+    public static final String COMPACTION_SUMMARY = "__compaction_summary__";
+
     public static MessageView of(Msg m) {
         if (m == null) {
             return null;

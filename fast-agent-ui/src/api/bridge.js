@@ -118,114 +118,12 @@ function authHeader() {
   return token ? { Authorization: 'Bearer ' + token } : {}
 }
 
-// ---------- 流式对话 ----------
-
-/**
- * 发起流式对话。
- *
- * 用异步 XHR 增量读 responseText：WebKit 禁止主线程同步 XHR，
- * 必须靠 readyState === 3 拿到逐步到达的数据。
- *
- * @param {string} [modelId] 本轮使用的模型；不传则后端按「会话上次用的 → 默认模型」解析
- * @returns {Promise<string>} 后端实际使用的 sessionId
- */
-function sendStream(workspaceId, sessionId, text, modelId) {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest()
-    xhr.open('POST', '/api/chat/stream', true)
-    xhr.setRequestHeader('Content-Type', 'application/json')
-    const token = getToken()
-    if (token) xhr.setRequestHeader('Authorization', 'Bearer ' + token)
-
-    let offset = 0
-    let buffer = ''
-    let settled = false
-
-    const settleOk = (id) => {
-      if (!settled) {
-        settled = true
-        resolve(id)
-      }
-    }
-
-    const handleFrame = (frame) => {
-      let event = 'message'
-      let data = ''
-      for (const line of frame.split('\n')) {
-        if (line.startsWith('event:')) event = line.slice(6).trim()
-        else if (line.startsWith('data:')) data += line.slice(5).trim()
-      }
-      if (!data) return
-      let payload
-      try {
-        payload = JSON.parse(data)
-      } catch {
-        return
-      }
-      if (event === 'start') {
-        settleOk(payload.sessionId)
-        return
-      }
-      emit(`chat:${event}`, payload)
-    }
-
-    const drain = () => {
-      const chunk = xhr.responseText.substring(offset)
-      offset = xhr.responseText.length
-      buffer += chunk.replace(/\r/g, '')
-      let idx
-      while ((idx = buffer.indexOf('\n\n')) >= 0) {
-        const frame = buffer.slice(0, idx)
-        buffer = buffer.slice(idx + 2)
-        if (frame.trim()) handleFrame(frame)
-      }
-    }
-
-    xhr.onreadystatechange = () => {
-      if (xhr.readyState === 3) {
-        drain()
-      } else if (xhr.readyState === 4) {
-        drain()
-        if (xhr.status === 401) {
-          setToken('')
-          broadcastUnauthorized()
-          if (!settled) {
-            settled = true
-            reject(new Error('登录已过期，请重新登录'))
-          }
-          return
-        }
-        if (xhr.status !== 200) {
-          const msg = extractMessage(xhr.responseText, `HTTP ${xhr.status}`)
-          if (!settled) {
-            settled = true
-            reject(new Error(msg))
-          } else {
-            emit('chat:error', { sessionId, message: msg })
-          }
-          return
-        }
-        settleOk(sessionId)
-      }
-    }
-
-    xhr.onerror = () => {
-      if (!settled) {
-        settled = true
-        reject(new Error('无法连接本机服务，请查看日志'))
-      }
-    }
-
-    xhr.send(JSON.stringify({ workspaceId, sessionId, text, modelId: modelId || '' }))
-  })
-}
-
 // ---------- AG-UI 流式对话 ----------
 
 /**
- * 发起一轮 AG-UI run（POST /api/agui/run）。
+ * 发起一轮 AG-UI run（POST /api/agui/run）—— 本项目唯一的对话通道。
  *
- * 与 sendStream 的两点关键差别：
+ * 两个容易记错的点：
  *  1. AG-UI 的 SSE 帧**只有 `data:` 行，没有 `event:` 行** —— 事件名在 JSON 的
  *     `type` 字段里（SCREAMING_SNAKE_CASE，如 TEXT_MESSAGE_CONTENT）；
  *  2. 请求体是 AG-UI 的 RunAgentInput 形态（threadId / runId / messages /
@@ -235,10 +133,14 @@ function sendStream(workspaceId, sessionId, text, modelId) {
  * 事件按 `agui:<type>` 广播，例如 `agui:TEXT_MESSAGE_CONTENT`。
  *
  * @param {string} [modelId] 本轮使用的模型；不传则后端按「会话上次用的 → 默认模型」解析
+ * @param {Array}  [resume]  恢复被中断的那一轮：`[{interruptId, status, payload}]`。
+ *   工具授权确认的 payload 是 `{approved:true}`；ask_user 的是 `{approved:true, editedArgs:{...}}`。
+ *   带 resume 时不发 messages、不发 text（用户没有新输入，发的是对中断的答复）。
  * @returns {Promise<string>} threadId（即会话 id）
  */
-function sendAguiRun(workspaceId, threadId, text, modelId) {
+function sendAguiRun(workspaceId, threadId, text, modelId, resume) {
   const runId = 'run-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8)
+  const resuming = Array.isArray(resume) && resume.length > 0
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
     xhr.open('POST', '/api/agui/run', true)
@@ -337,9 +239,14 @@ function sendAguiRun(workspaceId, threadId, text, modelId) {
       JSON.stringify({
         threadId: threadId || '',
         runId,
-        text,
-        // 标准 AG-UI 客户端形态：后端优先读 text，读不到才从 messages 里取最后一条 user 消息
-        messages: [{ id: 'msg-' + runId, role: 'user', content: text }],
+        // 恢复轮不带用户消息：正文接着上一轮的半截回答往下写
+        ...(resuming
+          ? { resume }
+          : {
+              text,
+              // 标准 AG-UI 客户端形态：后端优先读 text，读不到才从 messages 里取最后一条 user 消息
+              messages: [{ id: 'msg-' + runId, role: 'user', content: text }]
+            }),
         forwardedProps: { workspaceId, modelId: modelId || '' }
       })
     )
@@ -359,7 +266,6 @@ export const api = {
   listWorkspaces: () => req('GET', '/api/workspaces'),
   createWorkspace: (name, directory, description) =>
     req('POST', '/api/workspaces', { name, directory, description }),
-  getWorkspace: (id) => req('GET', `/api/workspaces/${id}`),
   /** purge=true 时额外删掉目录下的 .workspace（用户自己的文件不动） */
   deleteWorkspace: (id, purge = false) => req('DELETE', `/api/workspaces/${id}?purge=${purge}`),
   /** 用文件管理器打开该工作空间的数据目录 */
@@ -375,10 +281,14 @@ export const api = {
   /** 记录该会话使用的模型，下次进入即恢复；传空表示回到默认模型 */
   setSessionModel: (wid, sid, modelId) =>
     req('POST', `/api/workspaces/${wid}/sessions/${sid}/model`, { modelId: modelId || '' }),
+  /**
+   * 该会话是否「允许完全访问」：所有工具不再弹授权确认，且模型不能再向用户提问
+   * （后端会把 ask_user 工具从清单里摘掉）。
+   */
+  setSessionFullAccess: (wid, sid, fullAccess) =>
+    req('POST', `/api/workspaces/${wid}/sessions/${sid}/full-access`, { fullAccess: !!fullAccess }),
 
-  // 对话
-  sendStream,
-  /** AG-UI 协议通道：事件按 `agui:<TYPE>` 广播 */
+  // 对话（AG-UI 协议通道：事件按 `agui:<TYPE>` 广播）
   sendAguiRun,
   stopStream: (workspaceId, sessionId) => req('POST', '/api/chat/stop', { workspaceId, sessionId }),
   getStreamSnapshot: (workspaceId, sessionId) =>
@@ -416,7 +326,6 @@ export const api = {
     `/api/files/${encodeURIComponent(id)}/raw?token=${encodeURIComponent(getToken())}`,
 
   // 系统
-  getHealth: () => req('GET', '/api/system/health'),
   openLogDir: async () => (await req('POST', '/api/system/open-log-dir')).dir,
   /**
    * 弹系统「选择文件夹」对话框，返回 `{dir, cancelled}`。
@@ -435,7 +344,6 @@ export const api = {
   // 注意 id 走查询参数 —— 模型 id 里通常带斜杠（deepseek-ai/DeepSeek-V4-Flash），
   // 放进路径会被服务端拦掉
   listModels: () => req('GET', '/api/models'),
-  saveModels: (models) => req('PUT', '/api/models', models),
   /**
    * 新增或更新一条。
    *

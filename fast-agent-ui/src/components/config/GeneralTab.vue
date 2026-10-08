@@ -2,7 +2,7 @@
 import { onMounted, reactive, ref } from 'vue'
 import { api } from '../../api/bridge'
 
-const emit = defineEmits(['dirty', 'saved'])
+const emit = defineEmits(['dirty'])
 
 const loading = ref(true)
 const busy = ref(false)
@@ -53,7 +53,6 @@ async function save() {
     await api.saveConfig({ ...form })
     notice.value = '已保存'
     emit('dirty', false)
-    emit('saved')
   } catch (e) {
     error.value = String(e?.message || e)
   } finally {
