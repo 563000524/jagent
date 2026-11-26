@@ -2,8 +2,8 @@ package com.fastagent.service.biz.chat;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fastagent.AppLog;
-import com.fastagent.UserPaths;
+import com.fastagent.util.AppLog;
+import com.fastagent.util.UserPaths;
 import com.fastagent.constant.AppConstants;
 import com.fastagent.service.biz.chat.resp.StreamPage;
 import com.fastagent.util.ApiException;

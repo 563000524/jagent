@@ -2,8 +2,8 @@ package com.fastagent.service.biz.config;
 
 import com.fastagent.entity.config.AppConfig;
 
-import com.fastagent.AppLog;
-import com.fastagent.UserPaths;
+import com.fastagent.util.AppLog;
+import com.fastagent.util.UserPaths;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;

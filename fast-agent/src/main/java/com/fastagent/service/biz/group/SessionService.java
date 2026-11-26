@@ -3,7 +3,7 @@ package com.fastagent.service.biz.group;
 import com.fastagent.constant.AppConstants;
 import com.fastagent.entity.group.SessionInfo;
 
-import com.fastagent.AppLog;
+import com.fastagent.util.AppLog;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;

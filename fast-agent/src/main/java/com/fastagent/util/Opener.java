@@ -1,7 +1,5 @@
 package com.fastagent.util;
 
-import com.fastagent.AppLog;
-
 import java.io.IOException;
 
 /** 用系统文件管理器打开目录，或打开/定位某个文件。 */

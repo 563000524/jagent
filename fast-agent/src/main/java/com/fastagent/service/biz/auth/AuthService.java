@@ -5,8 +5,8 @@ import com.fastagent.service.biz.auth.resp.LoginResult;
 
 import cn.dev33.satoken.stp.SaLoginModel;
 import cn.dev33.satoken.stp.StpUtil;
-import com.fastagent.AppLog;
-import com.fastagent.UserPaths;
+import com.fastagent.util.AppLog;
+import com.fastagent.util.UserPaths;
 import com.fastagent.util.ApiException;
 import org.springframework.stereotype.Service;
 

@@ -1,0 +1,53 @@
+package com.fastagent.web.config;
+
+import com.fastagent.web.config.req.SaveConfigReq;
+import com.fastagent.web.config.resp.ConfigView;
+import com.fastagent.web.model.ModelsController;
+
+import com.fastagent.util.AuthSupport;
+import com.fastagent.entity.config.AppConfig;
+import com.fastagent.service.biz.config.ConfigService;
+import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.LinkedHashMap;
+
+/**
+ * 设置接口：系统提示词与生成参数。按用户隔离，落盘于
+ * {@code ~/.jagent/<userId>/config.yaml}。
+ *
+ * <p>模型配置见 {@link ModelsController}（{@code /api/models}）。
+ */
+@RestController
+@RequestMapping("/api/config")
+public class ConfigController {
+
+    @Autowired
+    private ConfigService configService;
+
+
+    @PostMapping
+    public ConfigView get(HttpServletRequest req) {
+        String userId = AuthSupport.requireUserId(req);
+        return view(userId, configService.get(userId));
+    }
+
+    @PostMapping("/save")
+    public ConfigView save(@RequestBody SaveConfigReq incoming, HttpServletRequest req) {
+        String userId = AuthSupport.requireUserId(req);
+        AppConfig next = configService.get(userId).copy();
+        next.setSystemPrompt(incoming.systemPrompt());
+        next.setTemperature(incoming.temperature());
+        next.setEnableThinking(incoming.enableThinking());
+        next.setMaxHistory(incoming.maxHistory());
+        return view(userId, configService.save(userId, next));
+    }
+
+    private ConfigView view(String userId, AppConfig cfg) {
+        return ConfigView.of(userId, cfg, new LinkedHashMap<>(configService.presets()));
+    }
+}

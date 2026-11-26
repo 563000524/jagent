@@ -5,8 +5,8 @@ import com.fastagent.entity.group.Group;
 import com.fastagent.util.ApiException;
 import com.fastagent.util.JsonFiles;
 
-import com.fastagent.AppLog;
-import com.fastagent.UserPaths;
+import com.fastagent.util.AppLog;
+import com.fastagent.util.UserPaths;
 import com.fasterxml.jackson.core.type.TypeReference;
 import org.springframework.stereotype.Service;
 

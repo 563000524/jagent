@@ -88,7 +88,7 @@
 │   │   ├── entity/              数据对象，按 agent/artifact/config/group/model 分域
 │   │   ├── service/
 │   │   │   ├── biz/             原子能力（文件读写），按业务域分子包
-│   │   │   │   ├── auth/        AuthService / AuthSupport
+│   │   │   │   ├── auth/        AuthService（登录）
 │   │   │   │   ├── config/      ConfigService（config.yaml）
 │   │   │   │   ├── model/       ModelsService（models.json）
 │   │   │   │   ├── group/       GroupService（group.json）/ SessionService（sessions.json）
@@ -98,13 +98,13 @@
 │   │   │   │   ├── chat/        ChatService（对话编排）
 │   │   │   │   ├── agent/       AgentService / AgentRunner / TranscriptProjectionService
 │   │   │   │   └── artifact/    ArtifactService（交付物）
-│   │   │   ├── external/        拓展服务（AssetService；tool/ 放自定义 AgentScope 工具）
+│   │   │   ├── external/        拓展服务（tool/ 放自定义 AgentScope 工具，如 deliver_file）
 │   │   │   └── <域>/req|resp/   各业务域自己的请求 / 响应对象（当前只有 resp/）
 │   │   ├── config/              配置与拦截器（auth/ 子包放鉴权装配）
 │   │   ├── controller/          REST 接口，按领域分包；各域下 req/ resp/ 放请求与响应对象
-│   │   └── jfx/ util/           JavaFX 窗口与通用工具
+│   │   ├── jfx/                 JavaFX 窗口与对话框（外壳，不参与业务）
+│   │   └── util/                AppLog（文件日志）、AppPaths（程序/数据目录）、UserPaths（按用户的数据路径）、AuthSupport 等
 │   ├── src/main/resources/      application.yml 与前端构建产物 static/
-│   ├── tools/                   无窗口冒烟探针（不参与 Maven 构建）
 │   └── dist/                    jpackage 产物（打包后生成）
 ├── fast-agent-ui/               前端工程（Vue 3 + Vite 6）
 │   └── src/{views,components,api,utils}/

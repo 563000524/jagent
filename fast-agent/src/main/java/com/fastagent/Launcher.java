@@ -1,6 +1,7 @@
 package com.fastagent;
 
-import com.fastagent.jfx.MainWindow;
+import com.fastagent.util.AppLog;
+import com.fastagent.service.external.jfx.MainWindow;
 import javafx.application.Application;
 import org.springframework.context.ConfigurableApplicationContext;
 

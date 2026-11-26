@@ -3,7 +3,7 @@ package com.fastagent.config.auth;
 import com.fastagent.constant.AppConstants;
 
 import cn.dev33.satoken.stp.StpUtil;
-import com.fastagent.AppLog;
+import com.fastagent.util.AppLog;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.web.servlet.HandlerInterceptor;

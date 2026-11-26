@@ -1,9 +1,9 @@
 package com.fastagent.service.bus.agent;
 
-import com.fastagent.AppLog;
-import com.fastagent.UserPaths;
+import com.fastagent.util.AppLog;
+import com.fastagent.util.UserPaths;
 import com.fastagent.constant.AppConstants;
-import com.fastagent.controller.group.resp.MessageView;
+import com.fastagent.web.group.resp.MessageView;
 import com.fastagent.entity.group.SessionInfo;
 import com.fastagent.service.biz.group.SessionService;
 import com.fasterxml.jackson.databind.JsonNode;

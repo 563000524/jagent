@@ -2,7 +2,7 @@ package com.fastagent.service.bus.chat;
 
 import com.fastagent.util.ApiException;
 
-import com.fastagent.AppLog;
+import com.fastagent.util.AppLog;
 import com.fastagent.entity.model.ModelEntry;
 import com.fastagent.entity.group.SessionInfo;
 import com.fastagent.service.biz.model.ModelsService;

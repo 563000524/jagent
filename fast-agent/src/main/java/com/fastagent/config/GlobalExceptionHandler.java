@@ -1,6 +1,6 @@
 package com.fastagent.config;
 
-import com.fastagent.AppLog;
+import com.fastagent.util.AppLog;
 import com.fastagent.util.ApiException;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;

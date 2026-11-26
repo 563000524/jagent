@@ -5,8 +5,8 @@ import com.fastagent.entity.artifact.ArtifactMeta;
 import com.fastagent.service.biz.artifact.FileRefStore;
 import com.fastagent.service.external.tool.ArtifactTool;
 
-import com.fastagent.AppLog;
-import com.fastagent.UserPaths;
+import com.fastagent.util.AppLog;
+import com.fastagent.util.UserPaths;
 import com.fastagent.util.JsonFiles;
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.harness.agent.artifact.ArtifactDeliveryRequest;

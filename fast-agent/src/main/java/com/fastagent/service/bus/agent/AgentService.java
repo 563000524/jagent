@@ -2,8 +2,8 @@ package com.fastagent.service.bus.agent;
 
 import com.fastagent.entity.agent.FileAccess;
 
-import com.fastagent.AppLog;
-import com.fastagent.UserPaths;
+import com.fastagent.util.AppLog;
+import com.fastagent.util.UserPaths;
 import com.fastagent.constant.AppConstants;
 import com.fastagent.entity.config.AppConfig;
 import com.fastagent.entity.model.ModelEntry;
@@ -28,7 +28,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.nio.file.Path;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -215,7 +214,7 @@ public class AgentService {
                 // 成品只落到 ~/.jagent/<userId>/downloads/，不必先写进用户的项目目录。
                 // 传入的 Toolkit 会被 harness 继续注册它的内置工具（见 Builder.build 字节码），
                 // 所以这里 new 一个空的即可。
-                .toolkit(ownToolkit(artifacts))
+                .toolkit(ownToolkit())
                 // 状态存储显式指到工作空间内，避免默认写到 ~/.agentscope 造成数据分散
                 .stateStore(new JsonFileAgentStateStore(state))
                 .compaction(CompactionConfig.builder()
@@ -241,23 +240,13 @@ public class AgentService {
     }
 
     /**
-     * 自有工具的<b>唯一注册清单</b>。构建 agent、枚举工具名、探针都从这里走，
+     * 自有工具的<b>唯一注册清单</b>。构建 agent 时只从这里取，
      * 免得新增工具时漏掉某一处。harness 的内置工具由框架自己注册，这里不要重复加。
-     *
-     * @param artifacts 正常构建时传真实实例；只为了拿名字时可以传 {@code null}
-     *                  （注册阶段只读注解，不会碰这个字段）
      */
-    private static Toolkit ownToolkit(ArtifactService artifacts) {
+    private Toolkit ownToolkit() {
         Toolkit toolkit = new Toolkit();
         toolkit.registerTool(artifactTool);
         return toolkit;
-    }
-
-    /**
-     * 自有工具的名字（当前只有 {@code deliver_file}），给「设置 → 工具」面板用。
-     */
-    public static List<String> ownToolNames() {
-        return List.copyOf(ownToolkit(null).getToolNames());
     }
 
     /**

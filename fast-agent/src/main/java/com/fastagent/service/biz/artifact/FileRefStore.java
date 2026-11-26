@@ -2,8 +2,8 @@ package com.fastagent.service.biz.artifact;
 
 import com.fastagent.entity.artifact.FileRef;
 
-import com.fastagent.AppLog;
-import com.fastagent.UserPaths;
+import com.fastagent.util.AppLog;
+import com.fastagent.util.UserPaths;
 import com.fastagent.util.JsonFiles;
 import com.fasterxml.jackson.core.type.TypeReference;
 import org.springframework.stereotype.Service;

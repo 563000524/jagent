@@ -1,5 +1,6 @@
 package com.fastagent;
 
+import com.fastagent.util.AppLog;
 import org.springframework.context.ConfigurableApplicationContext;
 
 /**
