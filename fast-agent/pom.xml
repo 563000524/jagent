@@ -32,7 +32,7 @@
   </properties>
 
   <dependencies>
-    <!-- 内嵌 HTTP 服务：界面由 WebView 承载，前端经 REST + SSE 访问后端 -->
+    <!-- 内嵌 HTTP 服务：界面由 WebView 承载，前端经 REST + 可重复读的文件流访问后端 -->
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-web</artifactId>

@@ -7,7 +7,7 @@ import BrandMark from './BrandMark.vue'
 import QueueList from './QueueList.vue'
 
 const props = defineProps({
-  workspaceId: { type: String, default: '' },
+  groupId: { type: String, default: '' },
   sessionId: { type: String, default: '' },
   stream: { type: Object, default: null },
   stopping: { type: Boolean, default: false },
@@ -15,8 +15,6 @@ const props = defineProps({
   models: { type: Array, default: () => [] },
   /** 当前会话生效的模型 id */
   modelId: { type: String, default: '' },
-  /** 该会话是否「允许完全访问」：所有工具直接执行，且模型不能再提问 */
-  fullAccess: { type: Boolean, default: false },
   /** 右侧正在预览的文件 id，用于高亮对应的卡片 */
   previewFileId: { type: String, default: '' },
   /** 待发送队列（生成中提交的消息排在这里，由外层在当前轮结束后依次发出） */
@@ -30,7 +28,6 @@ const emit = defineEmits([
   'send',
   'stop',
   'pick-model',
-  'toggle-full-access',
   'notify',
   'preview',
   'enqueue',
@@ -143,7 +140,7 @@ function normText(s) {
  * （一轮里多段回答之间补 {@code \n\n}、两侧还可能各自裁掉首尾空白），差一个字符就会被
  * 判成「两条回答」，界面上于是叠出一条几乎一模一样的 —— 也就是「响应会重复」。
  *
- * <p>也不能只看包含关系：轮询兜底把快照正文补进来时，可能与已经收到的增量重叠几个字
+ * <p>也不能只看包含关系：两次订阅同一消息流时，落库版本可能与本地增量重叠几个字
  * （两份口径不同、长度交替领先），那种情况谁也不是谁的子串。所以按
  * 「公共前缀 + 公共后缀占较短一方的比例」来判：同一段回答无论中间差几个字、
  * 末尾重复几个字，比例都接近 1；不是同一段回答（上一轮那条、或另一轮的开头）会从
@@ -195,7 +192,7 @@ const items = computed(() => {
     totalTokens: st.totalTokens || 0,
     // 本轮的工具调用过程（AgentScope 的 TOOL_CALL_* / TOOL_RESULT_* 事件）
     tools: st.tools || [],
-    // 本轮涉及的文件（交付物 + 读/写/改过的，见 WorkspaceView.refreshFiles）
+    // 本轮涉及的文件（交付物 + 读/写/改过的，见 GroupView.refreshFiles）
     files: st.files || []
   }
 
@@ -333,14 +330,14 @@ const suggestions = [
 
 async function load() {
   try {
-    if (!props.workspaceId || !props.sessionId) {
+    if (!props.groupId || !props.sessionId) {
       messages.value = []
       return
     }
     // 消息与交付文件并行取：两者互不依赖，串行只是白等一个来回
     const [list, files] = await Promise.all([
-      api.getMessages(props.workspaceId, props.sessionId),
-      api.listFiles(props.workspaceId, props.sessionId).catch((e) => {
+      api.getMessages(props.groupId, props.sessionId),
+      api.listFiles(props.groupId, props.sessionId).catch((e) => {
         logFrontend('warn', `加载交付文件失败: ${e?.message || e}`)
         return []
       })
@@ -430,7 +427,7 @@ watch(
 // running 守卫是必须的：新一轮开始时 resetStream 也会递增 seq（手动发送同理），
 // 那种情况下重载会立刻把 pending 里刚补的「我」的气泡清掉，用户的问题一闪就没了。
 // 也正因为这个守卫，外层不能在本轮结束后立刻出队下一轮 —— 那会把 running 又置回 true，
-// 这次重载被顶掉，上一轮的回答在界面上整条消失（详见 WorkspaceView.finishTurn）。
+// 这次重载被顶掉，上一轮的回答在界面上整条消失（详见 GroupView.finishTurn）。
 watch(
   () => props.stream?.seq,
   () => {
@@ -591,9 +588,6 @@ onMounted(() => scrollToBottom(true))
     </div>
 
     <div class="composer">
-      <!-- 人机交互表单（工具授权 / agent 提问）插在这里：贴在输入框上方、跟聊天区同宽。
-           不用弹窗 —— 这一轮只是停在等用户答复，消息区照常可以滚动查看。 -->
-      <slot name="interrupt" />
       <!-- 待发送队列：直接贴在输入框上方（和输入框同一套圆角/阴影语言） -->
       <QueueList
         :items="queue"
@@ -631,22 +625,6 @@ onMounted(() => scrollToBottom(true))
               </select>
             </label>
             <span v-else class="hint">未配置模型，请到「配置中心 → 模型配置」添加</span>
-            <!-- 允许完全访问：勾上后所有工具直接执行（不弹授权确认），模型也不能再提问 -->
-            <label
-              class="full-access"
-              :class="{ on: fullAccess }"
-              :title="
-                '允许完全访问：所有工具直接执行、不再弹确认框，模型也不能再向你提问（ask_user 会被摘掉）。按会话记住。'
-              "
-            >
-              <input
-                type="checkbox"
-                :checked="fullAccess"
-                :disabled="running"
-                @change="emit('toggle-full-access', $event.target.checked)"
-              />
-              <span>允许完全访问</span>
-            </label>
             <span class="hint">
               {{ running ? 'Enter 排队 · Shift+Enter 换行' : 'Enter 发送 · Shift+Enter 换行' }}
             </span>
@@ -1039,7 +1017,7 @@ details[open] > summary.tool-head::before {
   display: flex;
   align-items: center;
   gap: 12px;
-  /* 加了「允许完全访问」之后这一行更长，窄窗口下换行而不是溢出 */
+  /* 窄窗口下换行而不是溢出 */
   flex-wrap: wrap;
   row-gap: 6px;
   min-width: 0;
@@ -1071,33 +1049,5 @@ details[open] > summary.tool-head::before {
 
 .model-pick select:disabled {
   opacity: 0.55;
-}
-
-/* 「允许完全访问」勾选框：打开时整块变暖色，提醒当前不再有确认卡点 */
-.full-access {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex: none;
-  padding: 1px 7px;
-  font-size: 11.5px;
-  color: var(--text-3);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  cursor: pointer;
-}
-
-.full-access:hover {
-  border-color: var(--primary);
-}
-
-.full-access.on {
-  color: #b02a2e;
-  background: #fdecec;
-  border-color: #f3b7b9;
-}
-
-.full-access input {
-  flex: none;
 }
 </style>

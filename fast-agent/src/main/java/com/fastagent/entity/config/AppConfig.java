@@ -1,6 +1,7 @@
 package com.fastagent.entity.config;
 
-import com.fastagent.service.model.ModelsService;
+import com.fastagent.constant.AppConstants;
+import com.fastagent.service.biz.model.ModelsService;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -9,15 +10,9 @@ import java.util.Map;
  * 应用级设置，落盘于 {@code .fastagent/config.yaml}。
  *
  * <p>模型相关的字段（供应商 / URL / Key / 模型名）已经搬到 {@code models.json}，
- * 由 {@link com.fastagent.service.model.ModelsService} 统一管理，这里只留与模型无关的部分。
+ * 由 {@link ModelsService} 统一管理，这里只留与模型无关的部分。
  */
 public class AppConfig {
-
-    public static final String PROVIDER_SILICONFLOW = "siliconflow";
-    public static final String PROVIDER_DEEPSEEK = "deepseek";
-    public static final String PROVIDER_GLM = "glm";
-    public static final String PROVIDER_OPENAI = "openai";
-    public static final String PROVIDER_OLLAMA = "ollama";
 
     private String systemPrompt;
     private double temperature = 0.7;
@@ -31,15 +26,15 @@ public class AppConfig {
     /** 新增模型时的供应商预设：填好 URL 与模型名，用户只需补 Key */
     public static Map<String, Preset> presets() {
         Map<String, Preset> m = new LinkedHashMap<>();
-        m.put(PROVIDER_SILICONFLOW, new Preset("SiliconFlow",
+        m.put(AppConstants.PROVIDER_SILICONFLOW, new Preset("SiliconFlow",
                 "https://api.siliconflow.cn/v1/chat/completions", "deepseek-ai/DeepSeek-V4-Flash"));
-        m.put(PROVIDER_DEEPSEEK, new Preset("DeepSeek",
+        m.put(AppConstants.PROVIDER_DEEPSEEK, new Preset("DeepSeek",
                 "https://api.deepseek.com/chat/completions", "deepseek-v4-flash"));
-        m.put(PROVIDER_GLM, new Preset("GLM Coding Plan",
+        m.put(AppConstants.PROVIDER_GLM, new Preset("GLM Coding Plan",
                 "https://open.bigmodel.cn/api/coding/paas/v4/chat/completions", "glm-5"));
-        m.put(PROVIDER_OPENAI, new Preset("OpenAI",
+        m.put(AppConstants.PROVIDER_OPENAI, new Preset("OpenAI",
                 "https://api.openai.com/v1/chat/completions", "gpt-4o-mini"));
-        m.put(PROVIDER_OLLAMA, new Preset("Ollama",
+        m.put(AppConstants.PROVIDER_OLLAMA, new Preset("Ollama",
                 "http://127.0.0.1:11434/v1/chat/completions", "qwen2.5:7b"));
         return m;
     }

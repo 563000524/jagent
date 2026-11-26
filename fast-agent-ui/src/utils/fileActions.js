@@ -15,18 +15,13 @@ export function useFileActions(getFile, notify) {
   const busy = ref('')
 
   /**
-   * 兜底：非桌面模式（浏览器里 `npm run dev`）走直链下载。
+   * 兜底：非桌面模式（浏览器里 `npm run dev`）走浏览器下载。
    *
-   * 桌面壳的 WebKit 没有下载能力，直链点了没反应 —— 那种情况下后端会先返回
-   * 可读的「不是桌面模式」提示，这里再退到浏览器下载。
+   * 桌面壳的 WebKit 没有下载能力，后端会先返回可读的「不是桌面模式」提示，
+   * 这里再用 POST 取回 blob 交给浏览器保存。
    */
-  function anchorDownload(file) {
-    const a = document.createElement('a')
-    a.href = api.fileDownloadUrl(file.id)
-    a.download = file.name
-    document.body.appendChild(a)
-    a.click()
-    a.remove()
+  function browserDownload(file) {
+    return api.downloadFile(file.id, file.name)
   }
 
   async function act(kind) {
@@ -46,7 +41,7 @@ export function useFileActions(getFile, notify) {
     } catch (e) {
       const msg = String(e?.message || e)
       if (kind === 'save' && msg.includes('桌面模式')) {
-        anchorDownload(file)
+        await browserDownload(file)
         notify('已交给浏览器下载')
       } else {
         notify(msg)

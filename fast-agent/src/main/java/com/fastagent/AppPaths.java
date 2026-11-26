@@ -1,6 +1,6 @@
 package com.fastagent;
 
-import com.fastagent.entity.workspace.Workspace;
+import com.fastagent.constant.AppConstants;
 
 import java.io.IOException;
 import java.net.URL;
@@ -9,11 +9,13 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 
 /**
- * 进程级路径解析：程序目录、日志目录、以及用户数据根 {@code ~/.jagent}。
+ * 进程级路径解析：程序目录与固定的用户数据根 {@code ~/.jagent}。
  *
- * <p><b>按用户</b>的数据路径见 {@link UserPaths}（{@code ~/.jagent/<userId>/}）；
- * <b>工作空间</b>的数据在用户指定目录下的 {@code .jagentspace/}（见
- * {@code Workspace.dataDir()}）。本类只管与「谁登录」无关的那几个。
+ * <p><b>按用户</b>的数据路径见 {@link UserPaths}（{@code ~/.jagent/<userId>/}），
+ * 分组数据目录也在其下（{@code group/<id>/}）。本类只管与「谁登录」无关的那几个。
+ *
+ * <p>数据根不可配置：固定在当前用户主目录下。界面也只展示这一处路径，让用户能打开即可。
+ * 日志按用户、按天落在 {@code ~/.jagent/<userId>/logs/yyyyMMdd/}（见 {@link UserPaths}）。
  *
  * <p>「程序目录」的判定很关键：打包后是 exe 所在目录；开发态从 class 文件位置反推
  * 后端工程根，<b>不用 {@code user.dir}</b> —— 后者是「执行 mvn 的目录」，
@@ -21,14 +23,7 @@ import java.nio.file.Paths;
  */
 public final class AppPaths {
 
-    /** 用户数据根目录名，位于当前用户主目录下 */
-    private static final String BASE_DIR_NAME = ".jagent";
-
-    /** 覆盖数据根位置（测试隔离与特殊部署用） */
-    public static final String PROP_DATA_DIR = "fastagent.data.dir";
-
     private static Path exeDir;
-    private static Path logDir;
     private static Path baseDir;
 
     private AppPaths() {
@@ -87,66 +82,25 @@ public final class AppPaths {
     }
 
     /**
-     * 日志目录：优先程序目录；不可写（如装在 Program Files）时回落
-     * {@code %LOCALAPPDATA%\fast-agent}。
-     */
-    public static synchronized Path logDir() {
-        if (logDir != null) {
-            return logDir;
-        }
-        Path exe = exeDir();
-        if (exe != null && writable(exe)) {
-            logDir = exe;
-        } else {
-            String local = System.getenv("LOCALAPPDATA");
-            Path fallback = (local != null && !local.isBlank())
-                    ? Paths.get(local, "fast-agent")
-                    : Paths.get(System.getProperty("java.io.tmpdir"), "fast-agent");
-            try {
-                Files.createDirectories(fallback);
-            } catch (IOException ignored) {
-                // 交给后续写入时报错
-            }
-            logDir = fallback;
-        }
-        return logDir;
-    }
-
-    public static Path logFile() {
-        return logDir().resolve("fast-agent.log");
-    }
-
-    /**
      * 用户数据根 {@code ~/.jagent}。
      *
-     * <p>放在<b>当前用户主目录</b>（系统盘的用户工作目录）下，不再跟着程序目录走：
+     * <p>放在<b>当前用户主目录</b>（系统盘的用户工作目录）下，不跟着程序目录走：
      * 程序目录可能在只读位置（Program Files），也可能随版本升级被整体替换，
      * 不该带着用户配置一起搬。
      *
      * <p>建不出来（极端只读环境）时回落到系统临时目录，保证有地方可写。
-     * 可用 {@code -Dfastagent.data.dir=<路径>} 覆盖。
      */
     public static synchronized Path baseDir() {
         if (baseDir != null) {
             return baseDir;
         }
-        String override = System.getProperty(PROP_DATA_DIR);
-        if (override != null && !override.isBlank()) {
-            baseDir = Paths.get(override.trim()).toAbsolutePath();
-            try {
-                Files.createDirectories(baseDir);
-            } catch (IOException ignored) {
-                // 交给后续写入时报错
-            }
-            return baseDir;
-        }
         Path home = Paths.get(System.getProperty("user.home", "."));
-        Path candidate = home.resolve(BASE_DIR_NAME);
+        Path candidate = home.resolve(AppConstants.DATA_DIR);
         try {
             Files.createDirectories(candidate);
             baseDir = candidate;
         } catch (IOException e) {
-            Path fallback = Paths.get(System.getProperty("java.io.tmpdir"), BASE_DIR_NAME);
+            Path fallback = Paths.get(System.getProperty("java.io.tmpdir"), AppConstants.DATA_DIR);
             try {
                 Files.createDirectories(fallback);
             } catch (IOException ignored) {
@@ -170,20 +124,5 @@ public final class AppPaths {
         Files.createDirectories(f.getParent());
         Files.writeString(f, content);
         AppLog.info("已生成默认文件: %s", f);
-    }
-
-    static boolean writable(Path dir) {
-        if (dir == null) {
-            return false;
-        }
-        try {
-            Files.createDirectories(dir);
-            Path probe = dir.resolve(".write-probe");
-            Files.writeString(probe, "ok");
-            Files.deleteIfExists(probe);
-            return true;
-        } catch (IOException e) {
-            return false;
-        }
     }
 }

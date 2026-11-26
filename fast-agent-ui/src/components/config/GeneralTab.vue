@@ -8,7 +8,7 @@ const loading = ref(true)
 const busy = ref(false)
 const error = ref('')
 const notice = ref('')
-const paths = ref({})
+const dataDir = ref('')
 
 const form = reactive({
   systemPrompt: '',
@@ -16,17 +16,6 @@ const form = reactive({
   enableThinking: true,
   maxHistory: 20
 })
-
-const dirs = [
-  { key: 'agent', label: '数据根目录', open: 'agent' },
-  { key: 'models', label: '模型配置目录', open: 'models' },
-  { key: 'memory', label: '全局记忆目录', open: 'memory' },
-  { key: 'tools', label: '工具配置目录', open: 'tools' },
-  { key: 'skills', label: '技能目录', open: 'skills' },
-  // 这是登记表文件，不是目录 —— 不给「打开」按钮
-  { key: 'workspaces', label: '空间登记表' },
-  { key: 'log', label: '日志目录', open: 'log' }
-]
 
 async function load() {
   loading.value = true
@@ -37,7 +26,7 @@ async function load() {
     form.temperature = c.temperature ?? 0.7
     form.enableThinking = !!c.enableThinking
     form.maxHistory = c.maxHistory ?? 20
-    paths.value = await api.getPaths()
+    dataDir.value = c.agentDir || ''
   } catch (e) {
     error.value = String(e?.message || e)
   } finally {
@@ -121,10 +110,10 @@ onMounted(load)
 
       <div class="paths">
         <div class="sec-title">数据位置</div>
-        <div v-for="d in dirs" :key="d.key" class="path-row">
-          <span class="path-label">{{ d.label }}</span>
-          <code>{{ paths[d.key] }}</code>
-          <button v-if="d.open" class="link" @click="openDir(d.open)">打开</button>
+        <div class="path-row">
+          <span class="path-label">数据根目录</span>
+          <code>{{ dataDir }}</code>
+          <button class="link" @click="openDir('agent')">打开</button>
         </div>
       </div>
     </template>

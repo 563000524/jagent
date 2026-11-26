@@ -3,11 +3,12 @@ package com.fastagent.controller.auth;
 import com.fastagent.controller.auth.req.LoginReq;
 import com.fastagent.controller.auth.resp.CurrentUserResp;
 import com.fastagent.controller.auth.resp.LoginResp;
-import com.fastagent.service.auth.AuthService;
-import com.fastagent.service.auth.AuthSupport;
+import com.fastagent.service.biz.auth.AuthService;
+import com.fastagent.service.biz.auth.AuthSupport;
+import com.fastagent.service.biz.auth.resp.LoginResult;
 
 import jakarta.servlet.http.HttpServletRequest;
-import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -21,16 +22,14 @@ import java.util.Map;
 @RequestMapping("/api/auth")
 public class AuthController {
 
-    private final AuthService authService;
+    @Autowired
+    private AuthService authService;
 
-    public AuthController(AuthService authService) {
-        this.authService = authService;
-    }
 
     @PostMapping("/login")
     public LoginResp login(@RequestBody LoginReq body) {
         boolean rememberMe = Boolean.TRUE.equals(body.rememberMe());
-        AuthService.LoginResult r = authService.login(body.username(), body.password(), rememberMe);
+        LoginResult r = authService.login(body.username(), body.password(), rememberMe);
         return new LoginResp(r.token(), r.userId(), r.userId(), rememberMe);
     }
 
@@ -41,7 +40,7 @@ public class AuthController {
     }
 
     /** 前端启动时用它判断是否已登录 */
-    @GetMapping("/me")
+    @PostMapping("/me")
     public CurrentUserResp me(HttpServletRequest req) {
         String userId = AuthSupport.requireUserId(req);
         return new CurrentUserResp(userId, userId);

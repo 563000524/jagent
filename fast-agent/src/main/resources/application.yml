@@ -3,7 +3,7 @@ server:
   port: 0
   address: 127.0.0.1
   compression:
-    # 压缩会缓冲输出，导致 SSE 增量不能实时到达前端
+    # 接口响应体都很小，保持关闭避免不必要的缓冲
     enabled: false
 
 spring:
@@ -11,7 +11,7 @@ spring:
     banner-mode: off
   mvc:
     async:
-      # -1 表示不超时，否则 SSE 会在默认 30s 被强制中断
+      # -1 表示不超时；后台推理不占请求线程，这里保持宽松
       request-timeout: -1
   jackson:
     default-property-inclusion: non_null

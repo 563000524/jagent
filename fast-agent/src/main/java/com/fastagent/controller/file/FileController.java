@@ -5,22 +5,22 @@ import com.fastagent.controller.file.resp.ArtifactView;
 
 import com.fastagent.AppLog;
 import com.fastagent.entity.artifact.ArtifactMeta;
-import com.fastagent.service.artifact.ArtifactService;
+import com.fastagent.service.bus.artifact.ArtifactService;
 import com.fastagent.entity.artifact.FileRef;
-import com.fastagent.service.artifact.FileRefStore;
-import com.fastagent.service.auth.AuthSupport;
-import com.fastagent.service.common.ApiException;
-import com.fastagent.ui.FileSaveDialog;
+import com.fastagent.service.biz.auth.AuthSupport;
+import com.fastagent.service.biz.artifact.FileRefStore;
+import com.fastagent.util.ApiException;
+import com.fastagent.jfx.FileSaveDialog;
 import com.fastagent.util.Opener;
-import com.fastagent.service.workspace.WorkspaceService;
+import com.fastagent.service.biz.group.GroupService;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -77,28 +77,26 @@ public class FileController {
             "svg", MediaType.parseMediaType("image/svg+xml"),
             "ico", MediaType.parseMediaType("image/x-icon"));
 
-    private final ArtifactService artifacts;
-    private final FileRefStore fileRefs;
-    private final WorkspaceService workspaces;
+    @Autowired
+    private ArtifactService artifacts;
+    @Autowired
+    private FileRefStore fileRefs;
+    @Autowired
+    private GroupService groups;
 
-    public FileController(ArtifactService artifacts, FileRefStore fileRefs, WorkspaceService workspaces) {
-        this.artifacts = artifacts;
-        this.fileRefs = fileRefs;
-        this.workspaces = workspaces;
-    }
 
     /**
      * 某个会话里的文件（交付物 + 涉及到的文件），按时间升序。
      *
-     * <p>带 {@code workspaceId} 只是为了复用「这个空间不属于你」的校验；
-     * 过滤本身按 {@code (userId, sessionId)} 做（会话 id 全局唯一，不必再叠工作空间）。
+     * <p>带 {@code groupId} 只是为了复用「这个空间不属于你」的校验；
+     * 过滤本身按 {@code (userId, sessionId)} 做（会话 id 全局唯一，不必再叠分组）。
      */
-    @GetMapping
-    public List<ArtifactView> list(@RequestParam String workspaceId,
+    @PostMapping("/list")
+    public List<ArtifactView> list(@RequestParam String groupId,
                                    @RequestParam String sessionId,
                                    HttpServletRequest req) {
         String userId = AuthSupport.requireUserId(req);
-        workspaces.require(userId, workspaceId);
+        groups.require(userId, groupId);
         return merge(artifacts.list(userId, sessionId), fileRefs.list(userId, sessionId));
     }
 
@@ -130,7 +128,7 @@ public class FileController {
     }
 
     /** 内联输出（右侧预览用）：图片直接显示，文本取回内容渲染 */
-    @GetMapping("/{id}/raw")
+    @PostMapping("/{id}/raw")
     public ResponseEntity<Resource> raw(@PathVariable String id, HttpServletRequest req) {
         String userId = AuthSupport.requireUserId(req);
         Resolved r = resolve(userId, id);
@@ -149,7 +147,7 @@ public class FileController {
     }
 
     /** 直接下载（浏览器态可用；桌面态的 WebView 存不了文件，走 save-as） */
-    @GetMapping("/{id}")
+    @PostMapping("/{id}/download")
     public ResponseEntity<Resource> download(@PathVariable String id, HttpServletRequest req) {
         String userId = AuthSupport.requireUserId(req);
         Resolved r = resolve(userId, id);

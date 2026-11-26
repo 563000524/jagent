@@ -14,6 +14,7 @@ const emit = defineEmits(['notify', 'close'])
 const { busy, act } = useFileActions(() => props.file, (m) => emit('notify', m))
 
 const content = ref('')
+const imageUrl = ref('')
 const loading = ref(false)
 const error = ref('')
 
@@ -22,7 +23,6 @@ const TEXT_LIMIT = 1024 * 1024
 
 const kind = computed(() => props.file?.preview || 'none')
 const tooBig = computed(() => (props.file?.size || 0) > TEXT_LIMIT)
-const rawUrl = computed(() => (props.file ? api.fileRawUrl(props.file.id) : ''))
 
 function fmtSize(n) {
   const size = Number(n) || 0
@@ -31,24 +31,32 @@ function fmtSize(n) {
   return (size / 1024 / 1024).toFixed(2) + ' MB'
 }
 
+/** 释放上一次预览的 blob URL */
+function releaseImage() {
+  if (imageUrl.value) {
+    URL.revokeObjectURL(imageUrl.value)
+    imageUrl.value = ''
+  }
+}
+
 /**
- * 取文本内容。
- *
- * 用 fetch 而不是 `<iframe src>`：令牌拼在查询串上（`fileRawUrl` 已带），
- * 而 WebView 里 iframe 的滚动/高度很难收拾，文本直接进 DOM 更好控制。
+ * 取文件内容。接口是 POST，不能像以前那样把令牌拼进 URL 塞给 <img>：
+ * 图片用 blob URL 喂给 <img>，文本读成字符串进 DOM。
  */
 async function load() {
   content.value = ''
   error.value = ''
+  releaseImage()
   const f = props.file
-  if (!f || kind.value !== 'text' || tooBig.value) return
+  if (!f || kind.value === 'none' || (kind.value === 'text' && tooBig.value)) return
   loading.value = true
   try {
-    const res = await fetch(rawUrl.value)
-    if (!res.ok) {
-      throw new Error(res.status === 404 ? '文件不存在或已被清理' : `读取失败（HTTP ${res.status}）`)
+    const blob = await api.fetchFile(f.id)
+    if (kind.value === 'image') {
+      imageUrl.value = URL.createObjectURL(blob)
+    } else {
+      content.value = await blob.text()
     }
-    content.value = await res.text()
   } catch (e) {
     error.value = String(e?.message || e)
   } finally {
@@ -57,6 +65,7 @@ async function load() {
 }
 
 watch(() => props.file?.id, load, { immediate: true })
+onUnmounted(releaseImage)
 
 function onKey(e) {
   if (e.key === 'Escape') emit('close')
@@ -101,7 +110,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKey))
 
         <!-- 图片：直接出图。WebView 能渲染 png/jpg/gif/bmp/webp/svg -->
         <div v-else-if="kind === 'image'" class="image">
-          <img :src="rawUrl" :alt="file.name" />
+          <img :src="imageUrl" :alt="file.name" />
         </div>
 
         <!-- 文本：md 走渲染、csv/tsv 出表格、json 格式化、代码高亮（见 SourceView） -->

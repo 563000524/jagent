@@ -1,5 +1,5 @@
 /**
- * 桥接层：本机 HTTP 服务 + SSE 流式。所有请求自动带登录令牌。
+ * 桥接层：本机 HTTP 服务 + 按 pos 订阅的 SSE 消息流。所有请求自动带登录令牌。
  *
  * 对外只有 `api`（方法调用）与 `onEvent`（流式事件订阅）两个入口。
  */
@@ -72,6 +72,26 @@ function extractMessage(text, fallback) {
   }
 }
 
+/** 取二进制 / 文本响应（文件预览、下载用；接口一律 POST） */
+async function reqRaw(path, body) {
+  const headers = { ...authHeader() }
+  if (body !== undefined) headers['Content-Type'] = 'application/json'
+  const res = await fetch(path, {
+    method: 'POST',
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body)
+  })
+  if (res.status === 401) {
+    setToken('')
+    broadcastUnauthorized()
+    throw new Error('登录已过期，请重新登录')
+  }
+  if (!res.ok) {
+    throw new Error(extractMessage(await res.text(), `HTTP ${res.status}`))
+  }
+  return res
+}
+
 // ---------- 事件总线 ----------
 
 const listeners = new Map()
@@ -118,184 +138,154 @@ function authHeader() {
   return token ? { Authorization: 'Bearer ' + token } : {}
 }
 
-// ---------- AgentScope 原生事件流对话 ----------
+// ---------- AgentScope 事件流（可重复读的文件流 + SSE） ----------
+
+/** sessionId -> 当前这一次提问的 threadId（后端生成） */
+const runThreadIds = new Map()
+/** threadId -> 已读到的字节偏移（每帧事件自带，下次从这儿续读） */
+const streamPos = new Map()
+/** threadId -> 正在读的 XHR，避免同一 threadId 起两条重复消费 */
+const readers = new Map()
 
 /**
- * 发起一轮对话（POST /api/agent/run）—— 本项目唯一的对话通道。
- *
- * SSE 帧就是 AgentScope 原生 AgentEvent 的 JSON，没有中间协议：
- * type 为 AGENT_START / TEXT_BLOCK_DELTA / TOOL_CALL_START / REQUIRE_USER_CONFIRM /
- * AGENT_END …；事件名只在 JSON 的 `type` 里，没有 `event:` 行。
- * 后端额外补了 `sessionId` 字段（除 AGENT_START 外原生事件不带会话 id），
- * 事件按 `agent:<type>` 广播。
- *
- * 解析仍用异步 XHR 增量读 responseText：EventSource 不支持 POST body 与自定义头。
- *
- * @param {string} [modelId] 本轮使用的模型；不传则后端按「会话上次用的 → 默认模型」解析
- * @param {Array}  [resume]  恢复被中断的那一轮：`[{interruptId, status, payload}]`。
- *   工具授权确认的 payload 是 `{approved:true}`；ask_user 的是 `{approved:true, editedArgs:{...}}`。
- *   带 resume 时不发 text（用户没有新输入，发的是对中断的答复）。
- * @returns {Promise<string>} sessionId（即会话 id）
+ * 从 pos 订阅 /api/chat/stream 的 SSE：后端先把文件里已有的事件追平，再跟随新事件。
+ * 仍是异步 XHR 增量读 responseText（EventSource 不支持 POST body 与自定义头）。
  */
-function sendRun(workspaceId, sessionId, text, modelId, resume) {
-  const resuming = Array.isArray(resume) && resume.length > 0
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest()
-    xhr.open('POST', '/api/agent/run', true)
-    xhr.setRequestHeader('Content-Type', 'application/json')
-    const token = getToken()
-    if (token) xhr.setRequestHeader('Authorization', 'Bearer ' + token)
+function ensureStreamReader(sessionId, threadId) {
+  if (readers.has(threadId)) return readers.get(threadId)
+  const xhr = new XMLHttpRequest()
+  const pos = streamPos.get(threadId) || 0
+  xhr.open('POST',
+    `/api/chat/stream?threadId=${encodeURIComponent(threadId)}&pos=${pos}`, true)
+  const token = getToken()
+  if (token) xhr.setRequestHeader('Authorization', 'Bearer ' + token)
 
-    let offset = 0
-    let buffer = ''
-    let settled = false
-    let sawAgentStart = false
-
-    const settleOk = (id) => {
-      if (!settled) {
-        settled = true
-        resolve(id)
-      }
-    }
-
-    const handleFrame = (frame) => {
+  let offset = 0
+  let buffer = ''
+  let closed = false
+  const close = () => {
+    if (closed) return
+    closed = true
+    readers.delete(threadId)
+  }
+  const drain = () => {
+    const chunk = xhr.responseText.substring(offset)
+    offset = xhr.responseText.length
+    buffer += chunk.replace(/\r/g, '')
+    let idx
+    while ((idx = buffer.indexOf('\n\n')) >= 0) {
+      const frame = buffer.slice(0, idx)
+      buffer = buffer.slice(idx + 2)
       let data = ''
       for (const line of frame.split('\n')) {
-        // 只有 data: 行；以 ':' 开头的注释行（keep-alive）自然被跳过
         if (line.startsWith('data:')) data += line.slice(5).trim()
       }
-      if (!data) return
+      if (!data) continue
       let payload
       try {
         payload = JSON.parse(data)
       } catch {
-        return
+        continue
       }
-      if (!payload || !payload.type) return
-      if (payload.type === 'AGENT_START') {
-        // 后端可能把空 threadId 换成新建的会话 id，以事件里的为准
-        sawAgentStart = true
-        settleOk(payload.sessionId || sessionId)
-      }
+      if (!payload?.type) continue
+      if (typeof payload.pos === 'number') streamPos.set(threadId, payload.pos)
       emit('agent:' + payload.type, payload)
     }
+  }
 
-    const drain = () => {
-      const chunk = xhr.responseText.substring(offset)
-      offset = xhr.responseText.length
-      buffer += chunk.replace(/\r/g, '')
-      let idx
-      while ((idx = buffer.indexOf('\n\n')) >= 0) {
-        const frame = buffer.slice(0, idx)
-        buffer = buffer.slice(idx + 2)
-        if (frame.trim()) handleFrame(frame)
+  xhr.onreadystatechange = () => {
+    if (xhr.readyState === 3) {
+      drain()
+    } else if (xhr.readyState === 4) {
+      drain()
+      close()
+      if (xhr.status === 401) {
+        setToken('')
+        broadcastUnauthorized()
+      } else if (xhr.status !== 200) {
+        emit('agent:CUSTOM', {
+          type: 'CUSTOM', name: 'stream_error',
+          value: { message: extractMessage(xhr.responseText, `HTTP ${xhr.status}`) },
+          sessionId, threadId
+        })
       }
     }
+  }
+  xhr.onerror = () => {
+    close()
+    emit('agent:CUSTOM', {
+      type: 'CUSTOM', name: 'stream_error',
+      value: { message: '无法连接本机服务，请查看日志' }, sessionId, threadId
+    })
+  }
+  xhr.send()
+  readers.set(threadId, xhr)
+  return xhr
+}
 
-    xhr.onreadystatechange = () => {
-      if (xhr.readyState === 3) {
-        drain()
-      } else if (xhr.readyState === 4) {
-        drain()
-        if (xhr.status === 401) {
-          setToken('')
-          broadcastUnauthorized()
-          if (!settled) {
-            settled = true
-            reject(new Error('登录已过期，请重新登录'))
-          }
-          return
-        }
-        if (xhr.status !== 200) {
-          const msg = extractMessage(xhr.responseText, `HTTP ${xhr.status}`)
-          if (!settled) {
-            settled = true
-            reject(new Error(msg))
-          } else {
-            emit('agent:CUSTOM', {
-              type: 'CUSTOM', name: 'stream_error',
-              value: { message: msg }, sessionId
-            })
-          }
-          return
-        }
-        // 一个事件都没收到就结束了（连通但没产出）：当作失败，别让界面一直转圈
-        if (!sawAgentStart && !settled) {
-          settled = true
-          reject(new Error('服务端没有返回任何事件，请查看日志'))
-          return
-        }
-        settleOk(sessionId)
-      }
-    }
-
-    xhr.onerror = () => {
-      if (!settled) {
-        settled = true
-        reject(new Error('无法连接本机服务，请查看日志'))
-      }
-    }
-
-    xhr.send(
-      JSON.stringify({
-        threadId: sessionId || '',
-        workspaceId,
-        modelId: modelId || '',
-        // 恢复轮不带用户消息：正文接着上一轮的半截回答往下写
-        ...(resuming ? { resume } : { text })
-      })
-    )
+/**
+ * 发起一轮对话（POST /api/chat/run）：只拿 sessionId / threadId，立即返回；
+ * 推理在后台跑，事件由 /api/chat/stream 的 SSE 推回后按 agent:<type> 广播。
+ *
+ * @param {string} [modelId] 本轮使用的模型；不传则后端按「会话上次用的 → 默认模型」解析
+ * @returns {Promise<string>} sessionId（新建会话时以后端返回的为准）
+ */
+async function sendRun(groupId, sessionId, text, modelId) {
+  const handle = await req('POST', '/api/chat/run', {
+    sessionId: sessionId || '',
+    text,
+    groupId,
+    modelId: modelId || ''
   })
+  const realId = handle?.sessionId || sessionId
+  const threadId = handle?.threadId
+  if (!threadId) throw new Error('服务端没有返回 threadId')
+  if (realId !== sessionId) runThreadIds.delete(sessionId)
+  runThreadIds.set(realId, threadId)
+  // 不 await：事件由 onEvent 持续推给界面，和原来的流式行为一致
+  ensureStreamReader(realId, threadId)
+  return realId
 }
 
 // ---------- 对外 API ----------
+// 所有接口一律 POST；同一个 URL 要同时支持读和写时，写入走 /save 之类的子路径。
 
 export const api = {
   // 登录
   login: (username, password, rememberMe = false) =>
     req('POST', '/api/auth/login', { username, password, rememberMe: !!rememberMe }),
   logout: () => req('POST', '/api/auth/logout'),
-  me: () => req('GET', '/api/auth/me'),
+  me: () => req('POST', '/api/auth/me'),
 
-  // 工作空间
-  // directory 是用户指定的目录，agent 的数据落在该目录下的 .workspace
-  listWorkspaces: () => req('GET', '/api/workspaces'),
-  createWorkspace: (name, directory, description) =>
-    req('POST', '/api/workspaces', { name, directory, description }),
-  /** purge=true 时额外删掉目录下的 .workspace（用户自己的文件不动） */
-  deleteWorkspace: (id, purge = false) => req('DELETE', `/api/workspaces/${id}?purge=${purge}`),
-  /** 用文件管理器打开该工作空间的数据目录 */
-  openWorkspaceDir: (id) => req('POST', `/api/workspaces/${id}/open-dir`),
-  /** 工作空间级记录：MEMORY.md / AGENTS.md / memory/*.md */
-  workspaceRecords: (id) => req('GET', `/api/workspaces/${id}/records`),
+  // 分组（group）
+  listGroups: () => req('POST', '/api/groups/list'),
+  createGroup: (name, description) =>
+    req('POST', '/api/groups', { name, description }),
+  /** purge=true 时把该分组的数据目录整个删掉 */
+  deleteGroup: (id, purge = false) => req('POST', `/api/groups/${id}/delete?purge=${purge}`),
+  /** 用文件管理器打开该分组的数据目录 */
+  openGroupDir: (id) => req('POST', `/api/groups/${id}/open-dir`),
+  /** 分组记录：MEMORY.md / AGENTS.md / memory/*.md */
+  groupRecords: (id) => req('POST', `/api/groups/${id}/records`),
 
-  // 会话（工作空间下）
-  listSessions: (wid) => req('GET', `/api/workspaces/${wid}/sessions`),
-  createSession: (wid) => req('POST', `/api/workspaces/${wid}/sessions`),
-  deleteSession: (wid, sid) => req('DELETE', `/api/workspaces/${wid}/sessions/${sid}`),
-  getMessages: (wid, sid) => req('GET', `/api/workspaces/${wid}/sessions/${sid}/messages`),
+  // 会话（分组下）
+  listSessions: (gid) => req('POST', `/api/groups/${gid}/sessions/list`),
+  createSession: (gid) => req('POST', `/api/groups/${gid}/sessions`),
+  deleteSession: (gid, sid) => req('POST', `/api/groups/${gid}/sessions/${sid}/delete`),
+  getMessages: (gid, sid) => req('POST', `/api/groups/${gid}/sessions/${sid}/messages`),
   /** 记录该会话使用的模型，下次进入即恢复；传空表示回到默认模型 */
-  setSessionModel: (wid, sid, modelId) =>
-    req('POST', `/api/workspaces/${wid}/sessions/${sid}/model`, { modelId: modelId || '' }),
-  /**
-   * 该会话是否「允许完全访问」：所有工具不再弹授权确认，且模型不能再向用户提问
-   * （后端会把 ask_user 工具从清单里摘掉）。
-   */
-  setSessionFullAccess: (wid, sid, fullAccess) =>
-    req('POST', `/api/workspaces/${wid}/sessions/${sid}/full-access`, { fullAccess: !!fullAccess }),
-
+  setSessionModel: (gid, sid, modelId) =>
+    req('POST', `/api/groups/${gid}/sessions/${sid}/model`, { modelId: modelId || '' }),
   // 对话（AgentScope 原生事件流：事件按 `agent:<TYPE>` 广播）
   sendRun,
-  stopStream: (workspaceId, sessionId) => req('POST', '/api/chat/stop', { workspaceId, sessionId }),
-  getStreamSnapshot: (workspaceId, sessionId) =>
-    req('GET', `/api/chat/snapshot?workspaceId=${encodeURIComponent(workspaceId)}&sessionId=${encodeURIComponent(sessionId)}`),
+  stopStream: (groupId, sessionId) => req('POST', '/api/chat/stop', { groupId, sessionId }),
 
   // 交付给用户的文件（模型调用 deliver_artifact 时落盘）
   /** 某会话交付过的文件，用于渲染下载卡片 */
-  listFiles: (workspaceId, sessionId) =>
+  listFiles: (groupId, sessionId) =>
     req(
-      'GET',
-      `/api/files?workspaceId=${encodeURIComponent(workspaceId)}&sessionId=${encodeURIComponent(sessionId)}`
+      'POST',
+      `/api/files/list?groupId=${encodeURIComponent(groupId)}&sessionId=${encodeURIComponent(sessionId)}`
     ),
   /**
    * 另存为：后端弹系统保存框，用户选好路径后复制过去。
@@ -308,18 +298,24 @@ export const api = {
   openFile: (id) => req('POST', `/api/files/${encodeURIComponent(id)}/open`),
   /** 打开所在文件夹并选中 */
   revealFile: (id) => req('POST', `/api/files/${encodeURIComponent(id)}/reveal`),
+  /** 取文件字节（预览用）：接口是 POST，不能再塞进 <img src> */
+  fetchFile: async (id) =>
+    (await reqRaw(`/api/files/${encodeURIComponent(id)}/raw`, {})).blob(),
   /**
-   * 直链下载地址（拼上令牌）。只在浏览器里调试时有用：
-   * 桌面壳的 WebKit 会静默丢弃下载请求，存不了文件。
+   * 浏览器态下载：POST 取回 blob 再用临时链接触发保存。
+   * 桌面壳的 WebKit 存不了文件，那条路走 saveFileAs。
    */
-  fileDownloadUrl: (id) =>
-    `/api/files/${encodeURIComponent(id)}?token=${encodeURIComponent(getToken())}`,
-  /**
-   * 内联地址（右侧预览用）：图片可以直接塞进 `<img src>`，文本 fetch 回来渲染。
-   * 同样把令牌拼在查询串上 —— WebView 里给 `<img>` 加不了请求头。
-   */
-  fileRawUrl: (id) =>
-    `/api/files/${encodeURIComponent(id)}/raw?token=${encodeURIComponent(getToken())}`,
+  downloadFile: async (id, name) => {
+    const blob = await (await reqRaw(`/api/files/${encodeURIComponent(id)}/download`, {})).blob()
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = name || ''
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  },
 
   // 系统
   openLogDir: async () => (await req('POST', '/api/system/open-log-dir')).dir,
@@ -333,13 +329,13 @@ export const api = {
   openDir: (name) => req('POST', '/api/system/open-dir', { name }),
 
   // 通用设置（系统提示词 / 温度 / 上下文条数）
-  getConfig: () => req('GET', '/api/config'),
-  saveConfig: (cfg) => req('POST', '/api/config', cfg),
+  getConfig: () => req('POST', '/api/config'),
+  saveConfig: (cfg) => req('POST', '/api/config/save', cfg),
 
   // 模型配置：读写 .fastagent/models.json
   // 注意 id 走查询参数 —— 模型 id 里通常带斜杠（deepseek-ai/DeepSeek-V4-Flash），
   // 放进路径会被服务端拦掉
-  listModels: () => req('GET', '/api/models'),
+  listModels: () => req('POST', '/api/models/list'),
   /**
    * 新增或更新一条。
    *
@@ -349,16 +345,8 @@ export const api = {
    */
   upsertModel: (m, originalId) =>
     req('POST', originalId ? `/api/models?originalId=${encodeURIComponent(originalId)}` : '/api/models', m),
-  deleteModel: (id) => req('DELETE', `/api/models?id=${encodeURIComponent(id)}`),
+  deleteModel: (id) => req('POST', `/api/models/delete?id=${encodeURIComponent(id)}`),
   activateModel: (id) => req('POST', `/api/models/activate?id=${encodeURIComponent(id)}`),
   /** 调整优先级：数组顺序即优先级。只传 id 顺序，不碰其他字段 */
-  reorderModels: (ids) => req('POST', '/api/models/reorder', ids),
-
-  // 全局资产
-  getPaths: () => req('GET', '/api/global/paths'),
-  getGlobalMemory: () => req('GET', '/api/global/memory'),
-  saveGlobalMemory: (content) => req('PUT', '/api/global/memory', { content }),
-  getSkills: () => req('GET', '/api/global/skills'),
-  getTools: () => req('GET', '/api/global/tools'),
-  saveTools: (cfg) => req('PUT', '/api/global/tools', cfg)
+  reorderModels: (ids) => req('POST', '/api/models/reorder', ids)
 }

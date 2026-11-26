@@ -2,15 +2,12 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 import { api, isLoggedIn, setToken, logFrontend } from './api/bridge'
 import LoginView from './views/LoginView.vue'
-import WorkspaceListView from './views/WorkspaceListView.vue'
-import WorkspaceView from './views/WorkspaceView.vue'
+import GroupView from "./views/GroupView.vue"
 import ConfigCenter from './components/ConfigCenter.vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
 
 /** 当前登录用户；null 表示未登录 */
 const user = ref(null)
-/** 当前进入的工作空间；null 表示停在工作空间列表 */
-const currentWorkspace = ref(null)
 const showConfig = ref(false)
 const booting = ref(true)
 
@@ -35,7 +32,6 @@ async function ensureModelConfigured() {
 
 async function onLogged(u) {
   user.value = u
-  currentWorkspace.value = null
   await ensureModelConfigured()
 }
 
@@ -47,7 +43,6 @@ async function logout() {
   }
   setToken('')
   user.value = null
-  currentWorkspace.value = null
   showConfig.value = false
   logFrontend('info', '已退出登录')
 }
@@ -56,7 +51,6 @@ onMounted(async () => {
   // 令牌失效（后端重启等）时统一回到登录页
   const handler = () => {
     user.value = null
-    currentWorkspace.value = null
   }
   window.addEventListener('fastagent:unauthorized', handler)
   offUnauthorized = () => window.removeEventListener('fastagent:unauthorized', handler)
@@ -87,23 +81,8 @@ onUnmounted(() => {
     <!-- 未登录：只能看到登录页 -->
     <LoginView v-else-if="!user" @logged="onLogged" />
 
-    <!-- 已登录但未进入工作空间：工作空间列表 -->
-    <WorkspaceListView
-      v-else-if="!currentWorkspace"
-      :user="user"
-      @open="(ws) => (currentWorkspace = ws)"
-      @logout="logout"
-      @config="showConfig = true"
-    />
-
-    <!-- 进入工作空间 -->
-    <WorkspaceView
-      v-else
-      :workspace="currentWorkspace"
-      @back="currentWorkspace = null"
-      @logout="logout"
-      @config="showConfig = true"
-    />
+    <!-- 已登录：单页主界面（左侧分组树 + 右侧对话） -->
+    <GroupView @logout="logout" @config="showConfig = true" />
 
     <ConfigCenter v-if="showConfig" @close="showConfig = false" />
 

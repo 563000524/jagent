@@ -2,18 +2,12 @@
 import { ref } from 'vue'
 import { confirmDialog } from '../utils/confirm'
 import ModelTab from './config/ModelTab.vue'
-import MemoryTab from './config/MemoryTab.vue'
-import SkillsTab from './config/SkillsTab.vue'
-import ToolsTab from './config/ToolsTab.vue'
 import GeneralTab from './config/GeneralTab.vue'
 
 const emit = defineEmits(['close'])
 
 const tabs = [
   { key: 'model', label: '模型配置', comp: ModelTab },
-  { key: 'memory', label: '全局记忆', comp: MemoryTab },
-  { key: 'skills', label: '技能', comp: SkillsTab },
-  { key: 'tools', label: '工具', comp: ToolsTab },
   { key: 'general', label: '通用', comp: GeneralTab }
 ]
 

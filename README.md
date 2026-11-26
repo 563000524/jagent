@@ -23,12 +23,12 @@
 | 特性 | 说明 |
 | --- | --- |
 | 桌面客户端 | 基于 JavaFX 原生窗口承载界面，经 jpackage 打包为含内嵌 JRE 的免安装目录 |
-| 流式对话 | 采用 REST + SSE 传输，回复内容实时增量呈现，模型思考过程单独展示 |
+| 流式对话 | run 立即返回 threadId，事件落盘后用 SSE 按 pos 从任意位置续读；回复实时增量呈现、可重复读，模型思考过程单独展示 |
 | 工具调用 | 内置文件读写、命令执行、脚本、记忆、子智能体等工具，支持逐项启停 |
 | 技能扩展 | 以 `SKILL.md` 定义可插拔能力包，由模型依据 `description` 判断是否加载 |
 | MCP 集成 | 支持配置 MCP 服务器，接入外部系统能力 |
-| 工作空间 | 以目录为项目单元，运行数据集中存放于 `<目录>/.jagentspace/`，与用户文件互不干扰 |
-| 分层记忆 | 全局记忆、项目长期记忆与每日事实、会话上下文自动压缩三级协同 |
+| 分组 | 左侧按分组组织对话，未指定分组的任务落入默认分组 `default`；分组自己的会话列表、交付文件、消息流存在 `~/.jagent/<userId>/group/<groupId>/` |
+| 分层记忆 | 用户数据空间的长期记忆与每日事实、会话上下文自动压缩两级协同（AgentScope 自动维护） |
 | 模型无关 | 遵循 OpenAI 兼容协议，可对接 DeepSeek、硅基流动、OpenAI 及本地 Ollama 等服务 |
 | 文件管理 | 模型读写与生成的文件自动归集为卡片列表，支持图片、Markdown、代码、CSV 的在线预览 |
 | 多用户隔离 | 模型配置、密钥、记忆与技能按登录用户分目录存储 |
@@ -41,7 +41,7 @@
 | 界面 | Vue 3.5 + Vite 6 | 构建产物编译进后端 jar 的 `static/` 目录，随应用一并分发 |
 | 智能体框架 | AgentScope Java 2.0.4 | 基于 `agentscope-harness`，提供工作空间、会话持久化、长期记忆与上下文压缩 |
 | 服务端 | Spring Boot 3.3.6 / Java 21 | 内嵌 Tomcat，仅监听 `127.0.0.1`；桌面入口随机端口，无窗口入口固定 18080 |
-| 通信协议 | REST + SSE | 对话直接推送 AgentScope 原生事件（`POST /api/agent/run`）；前端可在浏览器中独立调试 |
+| 通信协议 | 全 POST 接口 + SSE | `POST /api/chat/run` 返回 sessionId/threadId，`POST /api/chat/stream?threadId&pos` 从指定位置推原生事件 |
 | 分发打包 | jpackage（JDK 21 内置） | 以 `app-image` 形式产出自带 JRE 的绿色目录 |
 
 ## 系统架构
@@ -85,12 +85,24 @@
 │   ├── src/main/java/com/fastagent/
 │   │   ├── Launcher.java        桌面入口（JavaFX 窗口）
 │   │   ├── HeadlessLauncher.java 无窗口入口（VSCode 启前端时用）
-│   │   ├── entity/              数据对象，按 agent/artifact/chat/config/model/workspace 分域
-│   │   ├── service/             业务服务，按 agent/artifact/auth/chat/config/model/workspace 分域
+│   │   ├── entity/              数据对象，按 agent/artifact/config/group/model 分域
+│   │   ├── service/
+│   │   │   ├── biz/             原子能力（文件读写），按业务域分子包
+│   │   │   │   ├── auth/        AuthService / AuthSupport
+│   │   │   │   ├── config/      ConfigService（config.yaml）
+│   │   │   │   ├── model/       ModelsService（models.json）
+│   │   │   │   ├── group/       GroupService（group.json）/ SessionService（sessions.json）
+│   │   │   │   ├── artifact/    FileRefStore（file-refs.json）
+│   │   │   │   └── chat/        ThreadStreamStore（消息流 JSONL）
+│   │   │   ├── bus/             业务领域操作，同样按业务域分子包
+│   │   │   │   ├── chat/        ChatService（对话编排）
+│   │   │   │   ├── agent/       AgentService / AgentRunner / TranscriptProjectionService
+│   │   │   │   └── artifact/    ArtifactService（交付物）
+│   │   │   ├── external/        拓展服务（AssetService；tool/ 放自定义 AgentScope 工具）
+│   │   │   └── <域>/req|resp/   各业务域自己的请求 / 响应对象（当前只有 resp/）
 │   │   ├── config/              配置与拦截器（auth/ 子包放鉴权装配）
 │   │   ├── controller/          REST 接口，按领域分包；各域下 req/ resp/ 放请求与响应对象
-│   │   ├── tool/agent/          自定义 AgentScope 工具
-│   │   └── ui/ util/            JavaFX 窗口与通用工具
+│   │   └── jfx/ util/           JavaFX 窗口与通用工具
 │   ├── src/main/resources/      application.yml 与前端构建产物 static/
 │   ├── tools/                   无窗口冒烟探针（不参与 Maven 构建）
 │   └── dist/                    jpackage 产物（打包后生成）
@@ -159,54 +171,54 @@ jpackage --type app-image --name FastAgent `
 
 ### 用户数据目录
 
-模型配置、密钥、全局记忆、技能与工具开关按登录用户隔离存储，目录于用户登录成功时创建。
+模型配置与密钥按登录用户隔离存储，目录于用户登录成功时创建；记忆、技能、工具配置由 AgentScope 放在每个用户自己的数据空间 `~/.jagent/<userId>/workspace/` 内自动管理。
 
 ```
-~/.jagent/<userId>/
-├── models.json        模型配置（含 API Key）
-├── config.yaml        系统提示词 / 温度 / 上下文条数 / 深度思考
-├── workspaces.json    工作空间登记表
-├── memory/memory.md   全局记忆：该用户所有工作空间共用
-├── tool/tools.json    内置工具开关与 MCP 服务器
-└── skills/<名称>/SKILL.md
+~/.jagent/
+├── <userId>/
+│   ├── models.json      模型配置（含 API Key）
+│   ├── config.yaml      系统提示词 / 温度 / 上下文条数 / 深度思考
+│   ├── group.json       分组登记表
+│   ├── group/<groupId>/
+│   │   ├── sessions.json              该分组的会话索引
+│   │   ├── downloads/<id>/            交付文件（meta.json + 文件副本）
+│   │   └── <sessionId>/<threadId>     一次提问的事件流（JSONL + .done）
+│   ├── logs/yyyyMMdd/   按用户、按天归档的日志 fast-agent.log
+│   └── workspace/       AgentScope 数据空间（按用户隔离，同一用户的分组共用）
+│       ├── AGENTS.md    项目约定（可选，用户自己放，应用不代写）
+│       └── <userId>/    记忆与会话日志（AgentScope 内部再按用户分一层）
+│           ├── MEMORY.md
+│           ├── memory/<日期>.md
+│           ├── tools.json
+│           ├── skills/<名称>/SKILL.md
+│           └── agents/… 会话日志
 ```
 
-该目录位于用户主目录，不随程序目录变更或版本升级迁移。特殊部署场景可通过
-`-Dfastagent.data.dir=<路径>` 覆盖数据根目录；用户标识在落盘前按白名单（`A-Za-z0-9_.-`）净化。
+数据根固定为当前用户主目录下的 `.jagent`，不随程序目录变更或版本升级迁移，界面也只展示这一处
+路径（可打开）。用户标识在落盘前按白名单（`A-Za-z0-9_.-`）净化。
 
-### 工作空间目录
+### 分组数据目录
 
-创建工作时需指定一个目录（可为已有项目），运行数据集中存放于该目录下的 `.jagentspace/`：
+创建分组只需名称与描述，对应的数据目录 `~/.jagent/<userId>/group/<groupId>/` 不存在时自动创建，
+里面放该分组自己的会话索引、交付文件与事件流（结构见上图）。AgentScope 数据空间按用户一份，不按分组切分。
 
-```
-D:\projects\my-project/      ← 用户指定目录
-├── （用户自有文件，应用不作改动）
-└── .jagentspace/
-    ├── AGENTS.md           智能体人格与项目约定（空间级，可编辑）
-    ├── sessions.json       会话索引
-    ├── .state/<userId>/<sessionId>/   对话状态
-    └── <userId>/           智能体工作目录
-        ├── MEMORY.md       长期记忆（自动维护）
-        ├── memory/<日期>.md 每日事实（自动维护）
-        └── agents/…        会话日志
-```
-
-删除工作空间默认仅移除登记记录，不涉及磁盘文件；显式指定 `purge=true` 时也仅删除该目录下的
-`.jagentspace/`，用户自有文件不受影响。
+删除分组默认仅移除登记记录，不涉及磁盘文件；显式指定 `purge=true` 时只删这个分组的
+`group/<groupId>/`，**不会动该用户的 workspace**（那份由该用户的所有分组共用）。
 
 ## 核心概念
 
 | 概念 | 说明 |
 | --- | --- |
-| 工作空间 | 位于用户指定目录下 `.jagentspace/` 的项目单元，含空间级 `AGENTS.md` 与用户级 `MEMORY.md` |
-| 会话 | 工作空间内的一次对话，以 `sessionId` 隔离，正文由 AgentScope 持久化 |
+| 分组（group） | 界面概念：左侧树里的任务分组，每个分组下挂若干对话；后端对应一条 group 登记，数据落 `~/.jagent/<userId>/group/<groupId>/`，未指定时落 `default` |
+| 工作空间（workspace） | AgentScope 概念：位于 `~/.jagent/<userId>/workspace/` 的数据空间，同一用户的所有分组共用，会话与记忆由 AgentScope 维护；界面上不直接暴露这个词 |
+| 会话 | 分组内的一次对话，以 `sessionId` 隔离，正文由 AgentScope 持久化 |
 | 模型配置 | 支持维护多条模型并指定当前使用项，密钥仅存本地 |
-| 全局记忆 | 该用户所有工作空间共用，作为 environment memory 注入智能体 |
-| 技能 | `SKILL.md` 能力包，由模型依据 `description` 决定是否加载 |
-| 工具 | 内置工具启停配置与 MCP 服务器配置 |
+| 记忆 | 用户数据空间 `workspace/<userId>/MEMORY.md` 与 `memory/<日期>.md`，AgentScope 自动维护并注入 |
+| 技能 | 数据空间 `skills/<名称>/SKILL.md` 与 `<userId>/skills/`，框架自动发现，无需应用注册 |
+| 工具 | 工作空间 `tools.json`（白名单 + MCP），AgentScope 构建期自动读取 |
 | 交付物 | 智能体产出文件单独落盘并生成卡片，支持预览、另存为与系统打开 |
 
-界面右侧「工作空间记录」面板可查看与编辑记忆文件，各项配置统一由「配置中心」管理。
+界面右侧「分组记录」面板可查看记忆文件；配置中心只保留模型与通用设置。
 
 ## 安全与隐私
 

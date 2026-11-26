@@ -1,5 +1,7 @@
 package com.fastagent.entity.artifact;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
+
 /**
  * 一轮对话里「被 agent 碰过的文件」的一条记录。
  *
@@ -16,7 +18,9 @@ public class FileRef {
     private String id;
     private String userId;
     private String sessionId;
-    private String workspaceId;
+    /** 旧字段名 workspaceId 的兼容别名（历史 meta.json 里是这个名字） */
+    @JsonAlias("workspaceId")
+    private String groupId;
     /** 解析后的**绝对路径**（点击预览/另存为用的就是它） */
     private String path;
     /** 模型给的原始路径，用来与交付文件去重、以及排查解析是否跑偏 */
@@ -59,12 +63,12 @@ public class FileRef {
         this.sessionId = sessionId;
     }
 
-    public String getWorkspaceId() {
-        return workspaceId;
+    public String getGroupId() {
+        return groupId;
     }
 
-    public void setWorkspaceId(String workspaceId) {
-        this.workspaceId = workspaceId;
+    public void setGroupId(String groupId) {
+        this.groupId = groupId;
     }
 
     public String getPath() {

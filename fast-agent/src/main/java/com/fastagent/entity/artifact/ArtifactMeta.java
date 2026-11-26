@@ -1,5 +1,7 @@
 package com.fastagent.entity.artifact;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
+
 /**
  * 一个已交付文件的元数据，落在 {@code ~/.jagent/<userId>/downloads/<id>/meta.json}。
  *
@@ -24,8 +26,9 @@ public class ArtifactMeta {
     private String userId;
     /** 产生它的会话，列表按此过滤 */
     private String sessionId;
-    /** 产生它的工作空间（仅用于排查，不参与过滤） */
-    private String workspaceId;
+    /** 产生它的分组（仅用于排查，不参与过滤）。旧 meta.json 里叫 workspaceId，靠别名兼容 */
+    @JsonAlias("workspaceId")
+    private String groupId;
     /** agent 沙箱内的来源路径（相对路径，便于回答「这是哪儿来的」） */
     private String sourcePath;
     /** agent 自己写的说明（deliver_artifact 的 description 参数） */
@@ -76,12 +79,12 @@ public class ArtifactMeta {
         this.sessionId = sessionId;
     }
 
-    public String getWorkspaceId() {
-        return workspaceId;
+    public String getGroupId() {
+        return groupId;
     }
 
-    public void setWorkspaceId(String workspaceId) {
-        this.workspaceId = workspaceId;
+    public void setGroupId(String groupId) {
+        this.groupId = groupId;
     }
 
     public String getSourcePath() {

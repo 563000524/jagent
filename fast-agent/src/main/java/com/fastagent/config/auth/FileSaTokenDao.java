@@ -6,6 +6,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fastagent.AppLog;
 import com.fastagent.AppPaths;
+import com.fastagent.constant.AppConstants;
 import com.fastagent.util.JsonFiles;
 import jakarta.annotation.PreDestroy;
 import org.springframework.stereotype.Component;
@@ -40,7 +41,7 @@ public class FileSaTokenDao implements SaTokenDaoByStringFollowObject {
     /** 永不过期在快照里的表示 */
     private static final long NEVER_EXPIRE_AT = Long.MAX_VALUE;
 
-    private final Path file = AppPaths.baseDir().resolve("satoken-sessions.json");
+    private final Path file = AppPaths.baseDir().resolve(AppConstants.SATOKEN_FILE);
     private final ObjectMapper mapper = JsonFiles.reader();
     private final ConcurrentHashMap<String, Entry> data = new ConcurrentHashMap<>();
     private final ScheduledExecutorService flusher;

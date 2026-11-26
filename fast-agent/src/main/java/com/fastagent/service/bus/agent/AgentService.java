@@ -1,0 +1,322 @@
+package com.fastagent.service.bus.agent;
+
+import com.fastagent.entity.agent.FileAccess;
+
+import com.fastagent.AppLog;
+import com.fastagent.UserPaths;
+import com.fastagent.constant.AppConstants;
+import com.fastagent.entity.config.AppConfig;
+import com.fastagent.entity.model.ModelEntry;
+import com.fastagent.service.biz.config.ConfigService;
+import com.fastagent.service.biz.model.ModelsService;
+import com.fastagent.service.bus.artifact.ArtifactService;
+import com.fastagent.service.external.tool.ArtifactTool;
+import io.agentscope.core.model.GenerateOptions;
+import io.agentscope.core.model.Model;
+import io.agentscope.core.permission.PermissionContextState;
+import io.agentscope.core.permission.PermissionMode;
+import io.agentscope.core.state.AgentState;
+import io.agentscope.core.state.AgentStateStore;
+import io.agentscope.core.state.JsonFileAgentStateStore;
+import io.agentscope.extensions.model.openai.OpenAIChatModel;
+import io.agentscope.harness.agent.HarnessAgent;
+import io.agentscope.harness.agent.filesystem.spec.LocalFilesystemSpec;
+import io.agentscope.harness.agent.memory.compaction.CompactionConfig;
+import io.agentscope.core.tool.Toolkit;
+import io.agentscope.harness.agent.workspace.LocalFsMode;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * HarnessAgent 实例管理。
+ *
+ * <p>每个（用户 × 分组 × 模型）一个 agent 实例。实例名带 groupId（{@code ws-&lt;id&gt;}），
+ * 从而把 AgentScope 的状态存储与会话日志都隔离进该分组的目录；
+ * 实例本身对会话无状态，可被多个 {@code (userId, sessionId)} 并发复用 ——
+ * AgentScope 保证同一会话串行、不同会话并行。
+ *
+ * <p>缓存键含 userId：系统提示词与模型配置按用户存，每人一份，不能混用。
+ * 技能、tools.json、MEMORY.md/memory/ 都由 AgentScope 工作空间自动加载，这里不再插手。
+ */
+@Service
+public class AgentService {
+
+    @Autowired
+    private ConfigService configService;
+    @Autowired
+    private ModelsService modelsService;
+    @Autowired
+    private ArtifactService artifacts;
+    @Autowired
+    private ArtifactTool artifactTool;
+    private final Map<String, HarnessAgent> cache = new ConcurrentHashMap<>();
+
+    /**
+     * 交付约定，追加在用户的系统提示词之后。
+     *
+     * <p><b>为什么不写进默认提示词</b>：默认提示词只决定「新建配置文件的初始内容」，
+     * 老用户的 {@code config.yaml} 里已经是旧文本，改默认值对存量用户无效；
+     * 挂在这里则每次构建 agent 都生效。
+     *
+     * <p>harness 自带的类似提示（「File Isolation Notice」）只在沙箱 / 远程文件系统模式下
+     * 注入；本工程用的是本地可写根，那条不会出现，所以这句必须自己写。
+     *
+     * <p><b>为什么首选 {@code deliver_file}（我们自己的工具）</b>：harness 的
+     * {@code deliver_artifact} 只能交付「工作空间里已存在的文件」，于是模型只能先把成品写进
+     * 用户的项目目录再交付 —— 用户的工作空间往往就是代码仓库，结果仓库里凭空多出产物目录，
+     * 同一个成品还可能出现两份（写一份 + 交付副本）。走 {@code deliver_file} 时内容由模型直接给，
+     * 成品只落在 {@code ~/.jagent/<userId>/downloads/}，项目目录干净。
+     * 详见 {@link ArtifactTool}。
+     */
+    private static final String ARTIFACT_INSTRUCTIONS = """
+            ## 交付成品文件
+            产出成品（代码、文档、报告、表格、图片等）时：
+            1. **默认用 deliver_file(fileName, content, description) 交付** —— 把成品内容直接放进
+               content，应用会把它存到用户自己的下载目录，界面上出现该文件的卡片（可预览、另存为、打开）。
+               这样**不要**往用户的项目目录里写文件：用户的工作空间是他的代码仓库或文档目录，
+               不该被产物污染。
+            2. 同一个成品只交一次，不要重复交付、也不要在别处再留一份。fileName 只写文件名
+               （含扩展名，如 `HelloWorld.java`），不要带目录。
+            3. 只有「内容超过 2MB」或「成品本来就是工作空间里已有的文件」时，才把文件写在工作空间里，
+               再用 deliver_artifact 交付，此时 filePath 用项目现场的绝对路径。
+
+            交付要静默：不要说「已交付」，也不要提这些工具，界面会自动出现文件卡片。
+            中间产物、临时脚本，以及含密钥或隐私的文件不要交付。""";
+
+    /**
+     * 授权策略：BYPASS + 无 ask 规则 —— 所有工具直接执行，不再产生中断事件。
+     *
+     * <p>为什么用 BYPASS：默认模式下「没有规则命中的工具」一律判成 ASK，所有内置工具都会
+     * 弹确认框。当前不做人机交互中断，所以连 ask 规则一起去掉，任何工具都不再挂起本轮。
+     * 文件工具的越界仍由 {@link LocalFilesystemSpec} 的沙箱拦住，与授权确认无关。
+     */
+    public static final PermissionContextState PERMISSION_CONTEXT =
+            PermissionContextState.builder().mode(PermissionMode.BYPASS).build();
+
+
+    /**
+     * 取（必要时创建）某用户某分组 + 某模型的 agent。
+     *
+     * <p>模型与用户级资产都是<b>构建期</b>注入的，所以换了模型或换了用户都必须用另一个实例 ——
+     * 缓存键因此是 {@code userId|groupId|modelId}。
+     *
+     * <p>但 {@code workspace()} 与 {@code stateStore} 与模型无关，会话状态按
+     * {@code (userId, sessionId)} 存在同一个目录里，所以同一个会话换模型后
+     * <b>上下文仍然接得上</b>，这正是切换模型时想要的行为。
+     *
+     * @param modelId 为空、或指定的模型不存在/不可用，则回落到该用户的默认模型
+     */
+    public HarnessAgent agentFor(String userId, String groupId, String modelId) {
+        String key = key(userId, groupId, modelId);
+        return cache.computeIfAbsent(key, k -> build(userId, groupId, modelId));
+    }
+
+    /**
+     * 兼容旧调用方：当前不再区分「完全访问」变体，直接返回同一个全放行实例。
+     */
+    public HarnessAgent agentFor(String userId, String groupId, String modelId,
+                                 boolean fullAccess) {
+        return agentFor(userId, groupId, modelId);
+    }
+
+    /**
+     * 只取已存在的实例，不创建。
+     *
+     * <p>用于「停止生成」这类操作：实例不在缓存里就说明没有正在跑的生成，
+     * 不该为了中断而花 1~3 秒构建一个 agent。
+     */
+    public HarnessAgent find(String userId, String groupId, String modelId) {
+        return cache.get(key(userId, groupId, modelId));
+    }
+
+    /** 配置变更后重建某用户的全部实例 */
+    public void invalidateUser(String userId) {
+        String prefix = userId + "|";
+        cache.keySet().stream()
+                .filter(k -> k.startsWith(prefix))
+                .toList()
+                .forEach(this::closeAndRemove);
+    }
+
+    // ---------- 内部 ----------
+
+    private static String key(String userId, String groupId, String modelId) {
+        return userId + "|" + groupId + "|" + (modelId == null ? "" : modelId);
+    }
+
+    private void closeAndRemove(String key) {
+        HarnessAgent old = cache.remove(key);
+        if (old == null) {
+            return;
+        }
+        try {
+            old.close();
+        } catch (Exception e) {
+            AppLog.warn("关闭 HarnessAgent 失败: %s", e.getMessage());
+        }
+    }
+
+    private HarnessAgent build(String userId, String groupId, String modelId) {
+        AppConfig cfg = configService.get(userId);
+        ModelEntry model = modelsService.byId(userId, modelId);
+        if (model == null || !model.usable()) {
+            if (modelId != null && !modelId.isBlank()) {
+                AppLog.warn("会话指定的模型不可用，回落默认：%s", modelId);
+            }
+            model = modelsService.active(userId);
+        }
+        // 数据空间按用户隔离：~/.jagent/<userId>/workspace/，同一用户的所有分组共用一份。
+        // 分组自己的数据（会话列表 / 交付文件 / 消息流）在 group/<groupId>/，不是这里。
+        Path ws = UserPaths.of(userId).workspaceDir();
+        Path state = ws.resolve(".state");
+        // 不预建 .state：JsonFileAgentStateStore 构造时会自建 state 根。
+        // 技能、工具、记忆目录都由 AgentScope 工作空间自己管。
+
+        AppLog.info("构建 HarnessAgent: user=%s workspace=%s 目录=%s 模型=%s", userId,
+                groupId, ws, model == null ? "（未配置）" : model.getId());
+
+        // 文件工具的沙箱范围。
+        //
+        // 工作空间目录本身就是「项目现场」—— agent 的落脚点与数据都在这一处。
+        // ROOTED 模式把 project 与 workspace 都指向它，projectWritable(true) 允许读写；
+        // 沙箱边界固定 MACHINE（本机全部）—— 工具白名单/MCP 交给工作空间 tools.json，
+        // 不再由应用自己的 tool/tools.json 配。
+        FileAccess fileAccess = FileAccess.MACHINE;
+        LocalFilesystemSpec filesystem = new LocalFilesystemSpec()
+                .mode(LocalFsMode.ROOTED)
+                .project(ws)
+                .projectWritable(true)
+                .addRoot(ws);
+        // addRoot 是追加语义（不是替换），逐个加即可
+        for (Path extra : fileAccess.extraRoots()) {
+            filesystem.addRoot(extra);
+        }
+
+        HarnessAgent.Builder builder = HarnessAgent.builder()
+                .name("ws-" + groupId)
+                .sysPrompt(cfg.getSystemPrompt() + "\n\n" + ARTIFACT_INSTRUCTIONS)
+                .model(buildModel(model, cfg))
+                .generateOptions(buildGenerateOptions(cfg))
+                // 不做人机交互中断：无 ask 规则，所有工具直接执行。
+                // 状态里已有的 permission_context 优先于这里（实测），旧会话要调
+                // ensurePermissionContext() 把落盘的旧规则迁移过来。
+                .permissionContext(PERMISSION_CONTEXT)
+                .workspace(ws)
+                // 交付能力：挂上之后 harness 会注册 deliver_artifact 工具，
+                // 模型产出成品时调用它，文件被交到 ArtifactService 落盘并出现在下载卡片上。
+                // 桌面壳的 WebView 没有下载能力，这是用户唯一能拿到文件的通道。
+                .artifactDeliveryTarget(artifacts)
+                // 再挂一个我们自己的交付工具 deliver_file：模型直接把内容给过来，
+                // 成品只落到 ~/.jagent/<userId>/downloads/，不必先写进用户的项目目录。
+                // 传入的 Toolkit 会被 harness 继续注册它的内置工具（见 Builder.build 字节码），
+                // 所以这里 new 一个空的即可。
+                .toolkit(ownToolkit(artifacts))
+                // 状态存储显式指到工作空间内，避免默认写到 ~/.agentscope 造成数据分散
+                .stateStore(new JsonFileAgentStateStore(state))
+                .compaction(CompactionConfig.builder()
+                        .triggerMessages(40)
+                        .keepMessages(12)
+                        .build())
+                // 事件日志（transcript）的落点必须显式指定，不能吃默认值。
+                // 默认 tenant 是字面量 "default"，而 ProjectAwareOverlay 的 workspace 前缀白名单
+                // （MEMORY.md/memory/AGENTS.md/agents/skills/knowledge/rules/tools.json/subagents/
+                //  plans/.index/.skills-cache/large_tool_results，共 13 项）里没有 default，
+                // 于是 <userId>/default/ws-<id>/<sid>/events/*.jsonl 被当成"项目文件"，
+                // 经 projectFs 写到了项目现场（工程根）——污染用户目录。
+                // 换成白名单内的 "agents"：落 <工作空间>/<userId>/agents/ws-<id>/<sid>/events/。
+                .transcriptTenant(AppConstants.TRANSCRIPT_TENANT)
+                // 文件工具沙箱（原因见上）：放行「工作空间根 + agent 数据目录」+ fileAccess 追加的根
+                .filesystem(filesystem);
+        AppLog.info("文件工具范围: mode=ROOTED project=%s（可写） fileAccess=%s 额外根=%s",
+                ws, fileAccess, fileAccess.extraRoots());
+        // 技能（workspace/skills/ + <userId>/skills/）、工具白名单/MCP（workspace/tools.json）、
+        // 记忆（MEMORY.md + memory/）都由 HarnessAgent 按工作空间自动加载，这里不再手工装配。
+
+        return builder.build();
+    }
+
+    /**
+     * 自有工具的<b>唯一注册清单</b>。构建 agent、枚举工具名、探针都从这里走，
+     * 免得新增工具时漏掉某一处。harness 的内置工具由框架自己注册，这里不要重复加。
+     *
+     * @param artifacts 正常构建时传真实实例；只为了拿名字时可以传 {@code null}
+     *                  （注册阶段只读注解，不会碰这个字段）
+     */
+    private static Toolkit ownToolkit(ArtifactService artifacts) {
+        Toolkit toolkit = new Toolkit();
+        toolkit.registerTool(artifactTool);
+        return toolkit;
+    }
+
+    /**
+     * 自有工具的名字（当前只有 {@code deliver_file}），给「设置 → 工具」面板用。
+     */
+    public static List<String> ownToolNames() {
+        return List.copyOf(ownToolkit(null).getToolNames());
+    }
+
+    /**
+     * 让<b>已存在</b>的会话也用上「全放行」策略。
+     *
+     * <p>为什么必须做：AgentScope 只有在「状态不存在」时才用 builder 里的
+     * {@code permissionContext} 创建状态；状态一旦落盘（{@code agent_state.json} 里的
+     * {@code permission_context}），后续一切以落盘值为准。老会话里落盘的 ask 规则若不迁移，
+     * 仍会中断本轮等一个永远没人接的表单。
+     *
+     * <p>由 {@code ChatService} 在<b>每轮开始前</b>调用：幂等、只读一次状态文件，
+     * 规则一致时直接返回。必须在停掉上一轮生成之后调用，否则会把正在跑的会话状态缓存清掉。
+     */
+    public void ensurePermissionContext(HarnessAgent agent, String userId, String sessionId) {
+        if (agent == null || sessionId == null || sessionId.isBlank()) {
+            return;
+        }
+        try {
+            AgentStateStore store = agent.getStateStore();
+            if (store == null) {
+                return;
+            }
+            AgentState state = store.get(userId, sessionId, "agent_state", AgentState.class).orElse(null);
+            if (state == null) {
+                // 新会话：没有落盘状态，框架会用 builder 的配置新建
+                return;
+            }
+            PermissionContextState current = state.getPermissionContext();
+            if (PERMISSION_CONTEXT.equals(current)) {
+                return;
+            }
+            state.setPermissionContext(PERMISSION_CONTEXT);
+            store.save(userId, sessionId, "agent_state", state);
+            agent.clearStateCache(userId, sessionId);
+            AppLog.info("已同步会话的授权策略: user=%s session=%s（全放行）", userId, sessionId);
+        } catch (Exception e) {
+            AppLog.warn("同步会话授权策略失败（忽略，按旧策略继续）: %s", e.getMessage());
+        }
+    }
+
+    private Model buildModel(ModelEntry entry, AppConfig cfg) {
+        String baseUrl = entry == null ? "" : entry.baseUrl();
+        String key = entry == null ? "" : entry.getApiKey();
+        String name = entry == null ? "" : entry.getId();
+        return OpenAIChatModel.builder()
+                .apiKey(key)
+                .baseUrl(baseUrl)
+                // URL 里带了自定义路径时按 URL 走，否则用 OpenAI 默认的 /chat/completions
+                .endpointPath(entry == null ? "/chat/completions" : entry.endpointPath())
+                .modelName(name)
+                .stream(true)
+                .build();
+    }
+
+    private GenerateOptions buildGenerateOptions(AppConfig cfg) {
+        GenerateOptions.Builder b = GenerateOptions.builder()
+                .temperature(cfg.getTemperature());
+        // 硅基流动等 OpenAI 兼容服务用 enable_thinking 开关推理过程
+        b.additionalBodyParam("enable_thinking", cfg.isEnableThinking());
+        return b.build();
+    }
+}

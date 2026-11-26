@@ -9,7 +9,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 文件工具的访问范围，落在 {@code tool/tools.json} 的 {@code fileAccess} 字段。
+ * 文件工具的访问范围（当前由 {@code AgentService} 构建期固定为 {@link #MACHINE}）。
  *
  * <p>沙箱本身仍用 {@code LocalFsMode.ROOTED}（越界会报「not within an allowed root」），
  * 差别只在「放行哪些根」：
@@ -20,9 +20,9 @@ import java.util.List;
  *   <li>{@link #MACHINE}：再加本机所有盘符（等价于关掉文件沙箱；<b>默认</b>）</li>
  * </ul>
  *
- * <p><b>为什么默认放到最大</b>：shell 默认就是开的（{@link ToolsFile#isShellEnabled()}），
- * 而 shell 命令是真实进程、本来就能越出沙箱 —— 再锁文件工具只是自缚手脚，
- * 只会让 agent 干不了活又说不清原因。要收紧就切到 {@link #WORKSPACE} / {@link #HOME}。
+ * <p><b>为什么默认放到最大</b>：shell 默认就是开的，而 shell 命令是真实进程、
+ * 本来就能越出沙箱 —— 再锁文件工具只是自缚手脚，只会让 agent 干不了活又说不清原因。
+ * 当前 {@code AgentService} 固定用 {@link #MACHINE}；要收紧需在构建处改。
  */
 public enum FileAccess {
 

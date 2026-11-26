@@ -5,15 +5,13 @@ import com.fastagent.controller.model.resp.ModelsView;
 import com.fastagent.entity.config.AppConfig;
 
 import com.fastagent.UserPaths;
-import com.fastagent.service.auth.AuthSupport;
+import com.fastagent.service.biz.auth.AuthSupport;
 import com.fastagent.entity.model.ModelEntry;
-import com.fastagent.service.model.ModelsService;
-import com.fastagent.service.chat.ChatService;
+import com.fastagent.service.biz.model.ModelsService;
+import com.fastagent.service.bus.chat.ChatService;
 import jakarta.servlet.http.HttpServletRequest;
-import org.springframework.web.bind.annotation.DeleteMapping;
-import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -32,21 +30,19 @@ import java.util.List;
 @RequestMapping("/api/models")
 public class ModelsController {
 
-    private final ModelsService modelsService;
-    private final ChatService chatService;
+    @Autowired
+    private ModelsService modelsService;
+    @Autowired
+    private ChatService chatService;
 
-    public ModelsController(ModelsService modelsService, ChatService chatService) {
-        this.modelsService = modelsService;
-        this.chatService = chatService;
-    }
 
-    @GetMapping
+    @PostMapping("/list")
     public ModelsView list(HttpServletRequest req) {
         return view(AuthSupport.requireUserId(req));
     }
 
     /** 整表替换（界面上的「保存」） */
-    @PutMapping
+    @PostMapping("/save-all")
     public ModelsView saveAll(@RequestBody List<ModelView> incoming, HttpServletRequest req) {
         String userId = AuthSupport.requireUserId(req);
         List<ModelEntry> entries = incoming == null ? List.of()
@@ -86,7 +82,7 @@ public class ModelsController {
         return view(userId);
     }
 
-    @DeleteMapping
+    @PostMapping("/delete")
     public ModelsView delete(@RequestParam("id") String id, HttpServletRequest req) {
         String userId = AuthSupport.requireUserId(req);
         modelsService.delete(userId, id);

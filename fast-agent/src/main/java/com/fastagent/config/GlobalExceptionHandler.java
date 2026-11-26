@@ -1,7 +1,7 @@
 package com.fastagent.config;
 
 import com.fastagent.AppLog;
-import com.fastagent.service.common.ApiException;
+import com.fastagent.util.ApiException;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -12,9 +12,9 @@ import java.util.Map;
 /**
  * 统一异常出口。
  *
- * <p>关键点：受理阶段的校验失败（未配 Key、消息为空）必须在 SSE 开始之前
+ * <p>关键点：受理阶段的校验失败（未配 Key、消息为空）必须在后台推理启动之前
  * 以 400 + JSON 返回，前端才能 catch 到可读原因；否则前端只能拿到一个
- * 看似成功的空流，表现为「发送后没有任何反应」。
+ * 看似成功的 threadId，表现为「发送后没有任何反应」。
  */
 @RestControllerAdvice
 public class GlobalExceptionHandler {

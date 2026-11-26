@@ -4,8 +4,6 @@ import org.springframework.boot.SpringApplication;
 import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
 
-import java.nio.file.Path;
-
 /**
  * 两个启动入口共用的后端装配：日志、端口、Spring 容器。
  *
@@ -21,16 +19,14 @@ public final class AppBootstrap {
 
     /** 初始化文件日志并打一组启动环境信息；两个入口都要先调它。 */
     public static void init(String mode) {
-        Path logPath = AppLog.init();
-
-        // 让 Spring / Tomcat 的内部日志也落到软件所在目录，出问题时一份目录看全
-        System.setProperty("logging.file.name", AppPaths.logDir().resolve("spring-boot.log").toString());
+        // 启动阶段还没有登录用户，日志先缓存在内存；登录成功后切到该用户的
+        // ~/.jagent/<userId>/logs/yyyyMMdd/fast-agent.log（见 AuthService.login）。
+        AppLog.init();
 
         // 用户级目录（~/.jagent/<userId>/）不在启动时创建 —— 这时还不知道谁会登录，
         // 延后到该用户第一次访问配置 / 模型 / 技能时按需建（见 UserPaths.ensureLayout）。
 
         AppLog.info("================ 启动 fast-agent（%s） ================", mode);
-        AppLog.info("日志文件: %s", logPath);
         AppLog.info("程序目录: %s", AppPaths.exeDir());
         AppLog.info("工作目录: %s", System.getProperty("user.dir"));
         AppLog.info("用户数据根: %s（各用户的数据在 <根>/<userId>/ 下，首次访问时创建）", AppPaths.baseDir());

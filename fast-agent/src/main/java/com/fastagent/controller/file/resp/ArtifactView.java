@@ -17,7 +17,7 @@ import com.fastagent.entity.artifact.FileRef;
  *                    {@code write} / {@code edit}
  * @param preview     预览方式：{@code image}（直接出图）/ {@code text}（取文本渲染）/ {@code none}
  * @param createdAt   时间（epoch 毫秒），前端据此把卡片挂到对应的那条回答下面
- * @param url         下载地址（不含令牌）。前端若要直接用链接下载，自行拼上 ?token=
+ * @param url         下载地址（POST）。前端用 fetch 拿到 blob 后触发浏览器下载
  */
 public record ArtifactView(String id, String name, long size, String description,
                            String action, String preview, long createdAt, String url) {
@@ -39,7 +39,7 @@ public record ArtifactView(String id, String name, long size, String description
     }
 
     public static String url(String id) {
-        return "/api/files/" + id;
+        return "/api/files/" + id + "/download";
     }
 
     /**

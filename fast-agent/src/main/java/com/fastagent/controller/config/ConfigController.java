@@ -4,11 +4,11 @@ import com.fastagent.controller.config.req.SaveConfigReq;
 import com.fastagent.controller.config.resp.ConfigView;
 import com.fastagent.controller.model.ModelsController;
 
-import com.fastagent.service.auth.AuthSupport;
+import com.fastagent.service.biz.auth.AuthSupport;
 import com.fastagent.entity.config.AppConfig;
-import com.fastagent.service.config.ConfigService;
+import com.fastagent.service.biz.config.ConfigService;
 import jakarta.servlet.http.HttpServletRequest;
-import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -26,19 +26,17 @@ import java.util.LinkedHashMap;
 @RequestMapping("/api/config")
 public class ConfigController {
 
-    private final ConfigService configService;
+    @Autowired
+    private ConfigService configService;
 
-    public ConfigController(ConfigService configService) {
-        this.configService = configService;
-    }
 
-    @GetMapping
+    @PostMapping
     public ConfigView get(HttpServletRequest req) {
         String userId = AuthSupport.requireUserId(req);
         return view(userId, configService.get(userId));
     }
 
-    @PostMapping
+    @PostMapping("/save")
     public ConfigView save(@RequestBody SaveConfigReq incoming, HttpServletRequest req) {
         String userId = AuthSupport.requireUserId(req);
         AppConfig next = configService.get(userId).copy();

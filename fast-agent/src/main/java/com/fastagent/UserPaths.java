@@ -1,37 +1,43 @@
 package com.fastagent;
 
-import com.fastagent.entity.workspace.Workspace;
-import com.fastagent.service.artifact.ArtifactService;
-import com.fastagent.service.chat.ChatService;
-import com.fastagent.service.model.ModelsService;
+import com.fastagent.constant.AppConstants;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
 
 /**
  * 按登录用户解析数据路径。
  *
- * <p>用户的所有配置与数据都挂在 {@code ~/.jagent/<userId>/} 下：
+ * <p>用户目录下按「分组」收拢分组级数据；AgentScope 数据空间（{@code workspace/}）
+ * 也放在用户目录下，按用户隔离、但不按分组切（同一用户的所有分组共用一份）：
  * <pre>
- * ~/.jagent/cjh/
- * ├── models.json        模型配置（含 API Key）
- * ├── config.yaml        系统提示词 / 温度 / 上下文条数 / 深度思考
- * ├── workspaces.json    工作空间登记表
- * ├── memory/memory.md   全局记忆（只读注入系统提示词）
- * ├── tool/tools.json    内置工具开关 + MCP 服务器
- * ├── skills/&lt;name&gt;/SKILL.md
- * └── downloads/&lt;文件 id&gt;/   agent 交付给用户的文件副本（下载卡片的实体）
+ * ~/.jagent/&lt;userId&gt;/
+ * ├── group.json                        分组登记表
+ * ├── models.json                       模型配置（含 API Key）
+ * ├── config.yaml                       系统提示词 / 温度 / 上下文条数
+ * ├── group/&lt;groupId&gt;/
+ * │   ├── sessions.json                 该分组的对话列表
+ * │   ├── downloads/&lt;id&gt;/               交付文件（meta.json + 文件副本）
+ * │   └── &lt;sessionId&gt;/&lt;threadId&gt;       一次提问的消息流（JSONL + .done）
+ * ├── workspace/                        AgentScope 数据空间（按用户隔离）
+ * │   ├── AGENTS.md                     空间级约定
+ * │   └── &lt;userId&gt;/                     AgentScope 自己按 RuntimeContext 的 userId 再分一层
+ * │       ├── MEMORY.md
+ * │       ├── memory/
+ * │       └── agents/ws-&lt;id&gt;/&lt;sid&gt;/events/   transcript
+ * └── logs/yyyyMMdd/                    按用户、按天归档的日志
  * </pre>
- *
- * <p>工作空间的数据<b>不在这里</b>：每个工作空间建在用户指定的目录下、名为
- * {@code .jagentspace} 的子目录里（见 {@code Workspace.dataDir()}）。
  *
  * <p><b>为什么按用户分</b>：模型配置里含 API Key，记忆里含个人偏好，多账号共用一台
  * 机器时不该互相看见。代价是这条路径必须<b>显式传参</b>而不能用 ThreadLocal ——
  * 推理跑在虚拟线程上（见 {@code ChatService.generate}），ThreadLocal 传不过去。
  */
 public final class UserPaths {
+
+    private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("yyyyMMdd");
 
     private final String userId;
     private final Path root;
@@ -72,124 +78,83 @@ public final class UserPaths {
     }
 
     public Path modelsFile() {
-        return root.resolve("models.json");
+        return root.resolve(AppConstants.MODELS_FILE);
     }
 
     public Path configFile() {
-        return root.resolve("config.yaml");
+        return root.resolve(AppConstants.CONFIG_FILE);
     }
 
-    public Path memoryDir() {
-        return root.resolve("memory");
+    /** 按用户、按天的日志目录；不在这里预建，写日志时按需创建 */
+    public Path logsDir() {
+        return root.resolve(AppConstants.LOGS_DIR);
     }
 
-    public Path globalMemoryFile() {
-        return memoryDir().resolve("memory.md");
+    public Path dailyLogDir() {
+        return logsDir().resolve(LocalDate.now().format(DAY));
     }
 
-    public Path toolDir() {
-        return root.resolve("tool");
+    /** 分组登记表：{@code ~/.jagent/<userId>/group.json} */
+    public Path groupFile() {
+        return root.resolve(AppConstants.GROUP_FILE);
     }
 
-    public Path toolsConfigFile() {
-        return toolDir().resolve("tools.json");
+    /** 所有分组数据的父目录：{@code ~/.jagent/<userId>/group/} */
+    public Path groupRoot() {
+        return root.resolve(AppConstants.GROUP_DIR);
     }
 
-    public Path skillsDir() {
-        return root.resolve("skills");
+    /** 某分组的数据目录：{@code ~/.jagent/<userId>/group/<groupId>/} */
+    public Path groupDir(String groupId) {
+        return groupRoot().resolve(sanitize(groupId));
     }
 
-    public Path workspacesFile() {
-        return root.resolve("workspaces.json");
+    /** 某分组的交付文件目录 */
+    public Path downloadsDir(String groupId) {
+        return groupDir(groupId).resolve(AppConstants.DOWNLOADS_DIR);
     }
 
     /**
-     * agent 交付给用户的文件目录（下载卡片的实体存放处）。
+     * AgentScope 数据空间：{@code ~/.jagent/<userId>/workspace/}，<b>按用户隔离</b>。
      *
-     * <p>每个文件一个子目录：{@code <id>/meta.json} + {@code <id>/<原始文件名>}。
-     * 与工作空间无关，放在用户数据根下 —— 理由见 {@code ArtifactService}。
+     * <p>不按分组切，同一用户的所有分组共用这一份。AgentScope 自己还会在空间内按
+     * RuntimeContext 的 userId 再分出一层 {@code <userId>/} 放记忆与 transcript ——
+     * 与外层的用户目录重复，但那是框架自己的命名空间规则，不改。
      */
-    public Path downloadsDir() {
-        return root.resolve("downloads");
+    public Path workspaceDir() {
+        return root.resolve(AppConstants.WORKSPACE_DIR);
     }
 
     /**
      * 建齐该用户的数据结构并播种默认文件。幂等。
      *
-     * <p>启动时<b>不</b>调用（那时还不知道谁会登录），延后到该用户第一次访问配置时执行。
+     * <p>启动时<b>不</b>调用（那时还不知道谁来登录），延后到该用户第一次访问配置时执行。
      * 播种出来的文件都是「用户可直接手改」的。
      */
     public synchronized void ensureLayout() {
         try {
             Files.createDirectories(root);
-            Files.createDirectories(memoryDir());
-            Files.createDirectories(toolDir());
-            Files.createDirectories(skillsDir());
-            Files.createDirectories(downloadsDir());
-            AppPaths.seedFile(workspacesFile(), "[]\n");
+            Files.createDirectories(groupRoot());
+            Files.createDirectories(workspaceDir());
+            // 历史登记表：workspaces.json（复数）→ workspace.json（单数）→ group.json（现在）
+            // 只在新文件还不存在时迁移，避免覆盖用户手改过的分组登记。
+            Path target = groupFile();
+            for (String oldName : new String[]{
+                    AppConstants.LEGACY_WORKSPACES_FILE, AppConstants.LEGACY_WORKSPACE_FILE}) {
+                Path old = root.resolve(oldName);
+                if (Files.isRegularFile(old) && !Files.exists(target)) {
+                    Files.move(old, target);
+                    AppLog.info("分组登记表已迁移: %s → %s", old, target);
+                }
+            }
+            AppPaths.seedFile(target, "[]\n");
             // 模型列表播成空数组：内容归 ModelsService 管，这里只保证「登录后文件就在」——
             // 用户随时可能直接去文件管理器里找它。格式与 ModelsService 的 pretty printer
             // 略有差别（那边是 "[ ]"），但能正常解析，下次保存时会改写成统一格式。
             AppPaths.seedFile(modelsFile(), "[]\n");
-            AppPaths.seedFile(globalMemoryFile(), DEFAULT_MEMORY);
-            AppPaths.seedFile(toolsConfigFile(), DEFAULT_TOOLS);
-            AppPaths.seedFile(skillsDir().resolve("README.md"), SKILLS_README);
         } catch (IOException e) {
             AppLog.error(e, "初始化用户数据目录失败: %s", root);
         }
     }
 
-    // ---------- 播种内容 ----------
-
-    private static final String DEFAULT_MEMORY = """
-            # 全局记忆
-
-            > 本文件对本用户的所有工作空间生效，内容会注入到 agent 的系统提示词中。
-            > 记录长期稳定的事实与偏好（例如「回答要结论先行」），不要记录一次性的临时信息。
-
-            ## 用户偏好
-
-            - （在这里补充）
-
-            ## 长期事实
-
-            - （在这里补充）
-            """;
-
-    private static final String DEFAULT_TOOLS = """
-            {
-              "allow": [],
-              "deny": [],
-              "mcpServers": {},
-              "shellEnabled": true,
-              "fileAccess": "MACHINE"
-            }
-            """;
-
-    private static final String SKILLS_README = """
-            # 技能目录
-
-            每个技能一个子目录，目录内必须有 `SKILL.md`：
-
-            ```
-            skills/
-              my-skill/
-                SKILL.md
-                scripts/     (可选，配套脚本)
-            ```
-
-            `SKILL.md` 以 YAML frontmatter 开头：
-
-            ```markdown
-            ---
-            name: my-skill
-            description: 一句话说明这个技能解决什么问题、什么时候用
-            ---
-
-            # 正文：具体步骤与规范
-            ```
-
-            agent 会根据 `description` 判断是否加载该技能。
-            本文件不会被当成技能。
-            """;
 }
