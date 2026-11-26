@@ -1,31 +1,23 @@
 package com.fastagent.web.file;
 
-import com.fastagent.web.file.req.SaveAsReq;
-import com.fastagent.web.file.resp.ArtifactView;
+import com.fastagent.web.file.req.FileReq;
 
 import com.fastagent.util.AppLog;
-import com.fastagent.entity.artifact.ArtifactMeta;
-import com.fastagent.service.bus.artifact.ArtifactService;
-import com.fastagent.entity.artifact.FileRef;
 import com.fastagent.util.AuthSupport;
-import com.fastagent.service.biz.artifact.FileRefStore;
 import com.fastagent.util.ApiException;
 import com.fastagent.service.external.jfx.FileSaveDialog;
 import com.fastagent.util.Opener;
-import com.fastagent.service.biz.group.GroupService;
+import com.fastagent.util.UserPaths;
 import jakarta.servlet.http.HttpServletRequest;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.io.IOException;
@@ -33,40 +25,28 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 
 /**
- * 会话里的文件：列表、预览、下载、另存为、打开。
+ * 文件动作：预览、另存为、打开、打开所在文件夹。
  *
- * <p>两个来源合在一张卡片列表里：
- * <ul>
- *   <li><b>交付物</b>（{@link ArtifactService}）：模型调 {@code deliver_artifact} 主动交付的成品，
- *       我们在 {@code ~/.jagent/<userId>/downloads/} 存了副本；</li>
- *   <li><b>涉及的文件</b>（{@link FileRefStore}）：一轮里被 {@code read_file / write_file /
- *       edit_file} 碰过的文件，只有原始路径与「读/写/改」标记。</li>
- * </ul>
- * 两者用同一套 id 空间与同一批接口；同一个文件既被改过又被交付时只留交付物那张卡
- * （副本更稳定，原始路径可能被后续编辑覆盖）。
+ * <p>文件从哪来？只有一条路 —— 每一轮的对话记录（{@code group/<g>/<sid>/<threadId>}）
+ * 里由后端追加的 {@code CUSTOM(file)} 事件。前端收到事件就把卡片显示在那一轮回答下面，
+ * 右键动作带事件里的 {@code path} 回到这里。<b>没有 id、没有索引文件</b>。
  *
- * <p>所有接口都<b>按 id 取</b>，不接受前端传任意路径 —— 与本工程其余接口同一口径。
+ * <p>因此这几个接口都<b>接收路径</b>，但会校验它落在该用户的
+ * {@code downloads/} 或 {@code workspace/} 之内 —— 路径由前端传不等于可以读任意文件。
  *
  * <p><b>为什么除了 HTTP 下载还要「另存为」</b>：界面跑在 JavaFX {@code WebView} 里，
  * 它没有任何下载能力（见 {@code FileSaveDialog} 的注释），点链接不会存文件。
- * 所以桌面态的主路径是「弹原生保存框 + 后端复制」；{@link #download} 保留给
- * 浏览器里调试前端（{@code npm run dev}）以及将来 Web 化时用。
+ * 所以桌面态只有「弹原生保存框 + 后端复制」这一条路。
  */
 @RestController
 @RequestMapping("/api/files")
 public class FileController {
 
-    /** 内联预览用：WebView 里渲染不了的类型一律 octet-stream，前端据此提示「不支持预览」 */
+    /** 内联预览用：WebView 里渲染不了的类型一律按文本给，前端据扩展名决定怎么显示 */
     private static final Map<String, MediaType> IMAGE_TYPES = Map.of(
             "png", MediaType.IMAGE_PNG,
             "jpg", MediaType.IMAGE_JPEG,
@@ -77,107 +57,40 @@ public class FileController {
             "svg", MediaType.parseMediaType("image/svg+xml"),
             "ico", MediaType.parseMediaType("image/x-icon"));
 
-    @Autowired
-    private ArtifactService artifacts;
-    @Autowired
-    private FileRefStore fileRefs;
-    @Autowired
-    private GroupService groups;
-
-
-    /**
-     * 某个会话里的文件（交付物 + 涉及到的文件），按时间升序。
-     *
-     * <p>带 {@code groupId} 只是为了复用「这个空间不属于你」的校验；
-     * 过滤本身按 {@code (userId, sessionId)} 做（会话 id 全局唯一，不必再叠分组）。
-     */
-    @PostMapping("/list")
-    public List<ArtifactView> list(@RequestParam String groupId,
-                                   @RequestParam String sessionId,
-                                   HttpServletRequest req) {
-        String userId = AuthSupport.requireUserId(req);
-        groups.require(userId, groupId);
-        return merge(artifacts.list(userId, sessionId), fileRefs.list(userId, sessionId));
-    }
-
-    /**
-     * 把两类来源合成一份卡片列表（交付物优先）。
-     *
-     * <p>单独抽出来是为了能被探针直接调 —— 这段的判定规则（什么算「同一个文件」）改一次就
-     * 影响用户看到的卡片数量，值得有断言守着。
-     */
-    public static List<ArtifactView> merge(List<ArtifactMeta> delivered, List<FileRef> refs) {
-        List<ArtifactView> out = new ArrayList<>();
-        Set<String> deliveredKeys = new HashSet<>();
-        for (ArtifactMeta m : delivered == null ? List.<ArtifactMeta>of() : delivered) {
-            out.add(ArtifactView.of(m));
-            deliveredKeys.add(sameFile(m.getName(), m.getSize()));
-        }
-        for (FileRef r : refs == null ? List.<FileRef>of() : refs) {
-            // 同一个文件既被写/改过、又被交付过：只留交付物那张卡（副本更稳，能下载）。
-            // 按「文件名 + 大小」而不是路径比对 —— 两条链路记下来的路径写法常常不同：
-            // 交付工具记的是模型当时给的字符串（可能带 <userId>/ 前缀），文件引用记的是
-            // 工具参数里的原始路径。实测同一个文件曾在卡片上出现两次，就是栽在路径写法上。
-            if (deliveredKeys.contains(sameFile(r.getName(), r.getSize()))) {
-                continue;
-            }
-            out.add(ArtifactView.of(r));
-        }
-        out.sort(Comparator.comparingLong(ArtifactView::createdAt));
-        return out;
-    }
-
     /** 内联输出（右侧预览用）：图片直接显示，文本取回内容渲染 */
-    @PostMapping("/{id}/raw")
-    public ResponseEntity<Resource> raw(@PathVariable String id, HttpServletRequest req) {
-        String userId = AuthSupport.requireUserId(req);
-        Resolved r = resolve(userId, id);
-        MediaType type = IMAGE_TYPES.get(extOf(r.name()));
+    @PostMapping("/raw")
+    public ResponseEntity<Resource> raw(@RequestBody FileReq body, HttpServletRequest req) {
+        Path file = resolve(AuthSupport.requireUserId(req), body == null ? null : body.path());
+        String name = file.getFileName().toString();
+        // 图片按真实类型给（<img> 要靠它），其余一律 text/plain 由前端自己渲染
+        MediaType type = IMAGE_TYPES.get(ext(name));
         if (type == null) {
-            // 文本类按纯文本给，前端 fetch 后自己渲染；非文本类前端不会请求
             type = new MediaType("text", "plain", StandardCharsets.UTF_8);
         }
+        long size = sizeOf(file);
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION,
                         ContentDisposition.inline()
-                                .filename(r.name(), StandardCharsets.UTF_8).build().toString())
+                                .filename(name, StandardCharsets.UTF_8).build().toString())
                 .contentType(type)
-                .contentLength(r.size())
-                .body(new FileSystemResource(r.file()));
-    }
-
-    /** 直接下载（浏览器态可用；桌面态的 WebView 存不了文件，走 save-as） */
-    @PostMapping("/{id}/download")
-    public ResponseEntity<Resource> download(@PathVariable String id, HttpServletRequest req) {
-        String userId = AuthSupport.requireUserId(req);
-        Resolved r = resolve(userId, id);
-        ContentDisposition cd = ContentDisposition.attachment()
-                .filename(r.name(), StandardCharsets.UTF_8)
-                .build();
-        return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, cd.toString())
-                .contentType(MediaType.APPLICATION_OCTET_STREAM)
-                .contentLength(r.size())
-                .body(new FileSystemResource(r.file()));
+                .contentLength(size)
+                .body(new FileSystemResource(file));
     }
 
     /**
      * 另存为：弹系统保存框，用户选好路径后把文件复制过去。
      *
-     * @param body 可选 {@code {"initialDir": "..."}}，作为对话框起始目录
      * @return {@code {"path": "D:\\x\\报告.docx", "cancelled": false}}；取消时 path 为空串
      */
-    @PostMapping("/{id}/save-as")
-    public Map<String, Object> saveAs(@PathVariable String id,
-                                      @RequestBody(required = false) SaveAsReq body,
-                                      HttpServletRequest req) {
+    @PostMapping("/save-as")
+    public Map<String, Object> saveAs(@RequestBody FileReq body, HttpServletRequest req) {
         String userId = AuthSupport.requireUserId(req);
-        Resolved r = resolve(userId, id);
-        String initialDir = body == null ? null : body.initialDir();
+        Path file = resolve(userId, body == null ? null : body.path());
+        String name = file.getFileName().toString();
 
         String dest;
         try {
-            dest = FileSaveDialog.save("另存为 " + r.name(), r.name(), initialDir);
+            dest = FileSaveDialog.save("另存为 " + name, name, body == null ? null : body.initialDir());
         } catch (IllegalStateException e) {
             // 非桌面模式（浏览器调试）或已有对话框打开：给可读提示
             throw new ApiException(400, e.getMessage());
@@ -189,77 +102,85 @@ public class FileController {
             return out;
         }
         try {
-            Files.copy(r.file(), Path.of(dest), StandardCopyOption.REPLACE_EXISTING);
+            Files.copy(file, Path.of(dest), StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException e) {
-            AppLog.error(e, "另存为失败: %s -> %s", r.name(), dest);
+            AppLog.error(e, "另存为失败: %s -> %s", name, dest);
             throw new ApiException(500, "保存失败: " + e.getMessage());
         }
-        AppLog.info("另存为: user=%s %s -> %s", userId, r.name(), dest);
+        AppLog.info("另存为: user=%s %s -> %s", userId, name, dest);
         out.put("path", dest);
         out.put("cancelled", false);
         return out;
     }
 
     /** 用系统默认程序打开（看文档最省事的一条路） */
-    @PostMapping("/{id}/open")
-    public Map<String, Object> open(@PathVariable String id, HttpServletRequest req) {
-        Resolved r = resolve(AuthSupport.requireUserId(req), id);
-        if (!Opener.openFile(r.file().toString())) {
-            throw new ApiException(500, "无法打开文件: " + r.name());
+    @PostMapping("/open")
+    public Map<String, Object> open(@RequestBody FileReq body, HttpServletRequest req) {
+        Path file = resolve(AuthSupport.requireUserId(req), body == null ? null : body.path());
+        if (!Opener.openFile(file.toString())) {
+            throw new ApiException(500, "无法打开文件: " + file.getFileName());
         }
         return Map.of("ok", true);
     }
 
     /** 打开所在文件夹并选中该文件 */
-    @PostMapping("/{id}/reveal")
-    public Map<String, Object> reveal(@PathVariable String id, HttpServletRequest req) {
-        Resolved r = resolve(AuthSupport.requireUserId(req), id);
-        if (!Opener.revealFile(r.file().toString())) {
-            throw new ApiException(500, "无法定位文件: " + r.name());
+    @PostMapping("/reveal")
+    public Map<String, Object> reveal(@RequestBody FileReq body, HttpServletRequest req) {
+        Path file = resolve(AuthSupport.requireUserId(req), body == null ? null : body.path());
+        if (!Opener.revealFile(file.toString())) {
+            throw new ApiException(500, "无法定位文件: " + file.getFileName());
         }
         return Map.of("ok", true);
     }
 
     // ---------- 内部 ----------
 
-    /** 解析后的实体：文件、展示名、大小 */
-    private record Resolved(Path file, String name, long size) {
-    }
-
     /**
-     * 按 id 找出实体文件并校验归属。
+     * 校验并解析路径。
      *
-     * <p>先当交付物找（我们有副本，最稳），再当「涉及的文件」找（读原始路径）。
-     * 找不到一律 404 —— 不泄露「这个 id 存不存在」。
+     * <p>允许的根只有两处，都在该用户自己的数据目录下：
+     * {@code downloads/}（agent 产出的文件）与 {@code workspace/}（agent 干活的地方）。
+     * 拿 {@code models.json} 之类的路径来会直接 403。
      */
-    private Resolved resolve(String userId, String id) {
-        ArtifactMeta meta = artifacts.find(userId, id);
-        if (meta != null) {
-            Path f = artifacts.fileOf(meta);
-            if (Files.isRegularFile(f)) {
-                return new Resolved(f, meta.getName(), meta.getSize());
-            }
+    private Path resolve(String userId, String raw) {
+        if (raw == null || raw.isBlank()) {
+            throw new ApiException(400, "缺少文件路径");
         }
-        FileRef ref = fileRefs.find(userId, id);
-        if (ref != null) {
-            Path f = Path.of(ref.getPath());
-            if (Files.isRegularFile(f)) {
-                return new Resolved(f, ref.getName(), ref.getSize());
-            }
+        Path real;
+        try {
+            real = Path.of(raw.trim()).toAbsolutePath().normalize().toRealPath();
+        } catch (Exception e) {
+            throw new ApiException(404, "文件不存在或已被清理");
         }
-        throw new ApiException(404, "文件不存在或已被清理");
+        if (!Files.isRegularFile(real)) {
+            throw new ApiException(404, "文件不存在或已被清理");
+        }
+        UserPaths paths = UserPaths.of(userId);
+        if (!under(real, paths.downloadsDir()) && !under(real, paths.workspaceDir())) {
+            throw new ApiException(403, "不允许访问这个路径");
+        }
+        return real;
     }
 
-    /** 「同一个文件」的判定键：文件名（大小写不敏感）+ 字节数 */
-    private static String sameFile(String name, long size) {
-        return (name == null ? "" : name.toLowerCase(Locale.ROOT)) + '|' + size;
+    private static boolean under(Path file, Path root) {
+        try {
+            return file.startsWith(root.toRealPath());
+        } catch (Exception e) {
+            // 目录还不存在（例如这一轮还没产出文件）：自然不可能包含该文件
+            return false;
+        }
     }
 
-    private static String extOf(String name) {
-        if (name == null) {
-            return "";
+    private static long sizeOf(Path file) {
+        try {
+            return Files.size(file);
+        } catch (IOException e) {
+            return 0;
         }
+    }
+
+    private static String ext(String name) {
         int i = name.lastIndexOf('.');
-        return i > 0 && i < name.length() - 1 ? name.substring(i + 1).toLowerCase(Locale.ROOT) : "";
+        return i > 0 && i < name.length() - 1 ? name.substring(i + 1).toLowerCase() : "";
     }
 }

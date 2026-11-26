@@ -2,6 +2,7 @@ package com.fastagent.web.group.resp;
 
 import com.fastagent.util.AppLog;
 import com.fastagent.constant.AppConstants;
+import com.fastagent.entity.file.FileView;
 import io.agentscope.core.message.Msg;
 import io.agentscope.core.message.MsgRole;
 import io.agentscope.core.message.ThinkingBlock;
@@ -28,11 +29,15 @@ import java.util.List;
  * @param totalTokens  总 token
  * @param durationMs   模型自报耗时（毫秒）。{@code ChatUsage.time} 的单位是<b>秒</b>
  *                     （实测一次带 3 万输入 token 的调用约 3.5），这里换算成毫秒
+ * @param files        这一轮（thread）产出/改动过的文件，挂在回答下方显示卡片。
+ *                     来源是那一轮对话记录里的 {@code CUSTOM(file)} 事件，
+ *                     由会话接口按轮次填入（见 {@code SessionController#attachFiles}）
  */
 public record MessageView(String role, String content, String reasoning,
                           String timestamp,
                           int inputTokens, int outputTokens, int totalTokens,
-                          long durationMs) {
+                          long durationMs,
+                          List<FileView> files) {
 
     /**
      * 一条系统提示：界面要告诉用户的一句话，不是谁说的。
@@ -41,7 +46,14 @@ public record MessageView(String role, String content, String reasoning,
      * （见 {@link AppConstants#COMPACTION_SUMMARY}），照原样返回会被界面渲染成用户自己提的问题。
      */
     public static MessageView notice(String text) {
-        return new MessageView("system", text, "", "", 0, 0, 0, 0L);
+        return new MessageView("system", text, "", "", 0, 0, 0, 0L, List.of());
+    }
+
+    /** 给这条回答挂上文件（回看历史时按轮次填） */
+    public MessageView withFiles(List<FileView> files) {
+        return new MessageView(role, content, reasoning, timestamp,
+                inputTokens, outputTokens, totalTokens, durationMs,
+                files == null ? List.of() : files);
     }
 
     public static MessageView of(Msg m) {
@@ -64,7 +76,8 @@ public record MessageView(String role, String content, String reasoning,
                 usage == null ? 0 : usage.getInputTokens(),
                 usage == null ? 0 : usage.getOutputTokens(),
                 usage == null ? 0 : usage.getTotalTokens(),
-                usage == null ? 0L : Math.round(usage.getTime() * 1000));
+                usage == null ? 0L : Math.round(usage.getTime() * 1000),
+                List.of());
     }
 
     /**
@@ -129,11 +142,20 @@ public record MessageView(String role, String content, String reasoning,
             joinedReasoning = reasoning + "\n\n" + next.reasoning();
         }
         String ts = (timestamp == null || timestamp.isBlank()) ? next.timestamp() : timestamp;
+        // 一轮里的多条 assistant 会合并成一条，两者挂的文件也顺势并起来（同一路径只留一条）
+        java.util.LinkedHashMap<String, FileView> merged = new java.util.LinkedHashMap<>();
+        for (FileView f : files == null ? List.<FileView>of() : files) {
+            merged.put(f.path(), f);
+        }
+        for (FileView f : next.files() == null ? List.<FileView>of() : next.files()) {
+            merged.put(f.path(), f);
+        }
         return new MessageView(role, joined, joinedReasoning, ts,
                 inputTokens + next.inputTokens(),
                 outputTokens + next.outputTokens(),
                 totalTokens + next.totalTokens(),
-                durationMs + next.durationMs());
+                durationMs + next.durationMs(),
+                List.copyOf(merged.values()));
     }
 
     private static String normalizeRole(MsgRole role) {

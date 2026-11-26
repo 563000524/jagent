@@ -5,11 +5,13 @@ import com.fastagent.web.group.req.SetModelReq;
 import com.fastagent.web.group.resp.MessageView;
 
 import com.fastagent.util.AuthSupport;
+import com.fastagent.service.biz.chat.ThreadStreamStore;
 import com.fastagent.service.biz.group.SessionService;
 import com.fastagent.service.biz.group.GroupService;
 import com.fastagent.service.bus.agent.AgentService;
 import com.fastagent.service.bus.agent.TranscriptProjectionService;
 import com.fastagent.util.ApiException;
+import com.fastagent.entity.file.FileView;
 import com.fastagent.entity.group.SessionInfo;
 import io.agentscope.core.message.Msg;
 import io.agentscope.core.state.AgentState;
@@ -45,6 +47,8 @@ public class SessionController {
     private AgentService agents;
     @Autowired
     private TranscriptProjectionService transcript;
+    @Autowired
+    private ThreadStreamStore streams;
 
 
     @PostMapping("/list")
@@ -106,6 +110,9 @@ public class SessionController {
      *
      * <p>优先读 transcript（events/*.jsonl）—— 它是 append-only 的全量事件日志，
      * 上下文压缩也不会丢早期提问。只有还没有 transcript 的老会话才回退到 AgentState。
+     *
+     * <p>每条回答下面挂上「那一轮相关的文件」：轮次以 threadId 的时间戳顺序为准，
+     * 事件流是唯一来源，不另存索引。
      */
     @PostMapping("/{sessionId}/messages")
     public List<MessageView> messages(@PathVariable String groupId,
@@ -114,7 +121,44 @@ public class SessionController {
         String userId = AuthSupport.requireUserId(req);
         groups.require(userId, groupId);
         List<MessageView> fromLog = transcript.messages(userId, groupId, sessionId);
-        return fromLog.isEmpty() ? fromAgentState(userId, groupId, sessionId) : fromLog;
+        return attachFiles(userId, groupId, sessionId,
+                fromLog.isEmpty() ? fromAgentState(userId, groupId, sessionId) : fromLog);
+    }
+
+    /**
+     * 按轮次把文件挂到回答上。
+     *
+     * <p>轮次口径：每条「用户提问」开启一轮，其后的第一条回答就是这一轮的回答；
+     * 第 N 轮对应会话目录下第 N 个 thread 文件（threadId 是时间戳，文件名排序即时间序）。
+     * 压缩摘要那类系统提示不是提问，不计轮次。
+     *
+     * <p>数量对不上时不硬凑（例如早期会话没有事件文件）：多出来的轮次没有文件，
+     * 多出来的文件也不会挂到别的回答下面 —— 宁缺勿错。
+     */
+    private List<MessageView> attachFiles(String userId, String groupId, String sessionId,
+                                          List<MessageView> views) {
+        List<ThreadStreamStore.Round> rounds = streams.filesByRound(userId, groupId, sessionId);
+        if (rounds.isEmpty() || views == null || views.isEmpty()) {
+            return views;
+        }
+        List<MessageView> out = new ArrayList<>(views);
+        int round = 0;
+        for (int i = 0; i < out.size() && round < rounds.size(); i++) {
+            if (!"user".equals(out.get(i).role())) {
+                continue;
+            }
+            List<FileView> files = rounds.get(round++).files();
+            if (files.isEmpty()) {
+                continue;
+            }
+            for (int j = i + 1; j < out.size(); j++) {
+                if ("assistant".equals(out.get(j).role())) {
+                    out.set(j, out.get(j).withFiles(files));
+                    break;
+                }
+            }
+        }
+        return out;
     }
 
     /** 老会话兜底：从压缩后的 AgentState 上下文里取（早期消息可能已被摘要替代） */

@@ -17,7 +17,7 @@ import org.springframework.stereotype.Component;
  * 本工程的工作空间是**用户自己的工作目录**（代码仓库、文档目录），不该被产物污染。
  *
  * <p>所以这里反过来做：内容由模型直接给（我们落盘），成品只存在于
- * {@code ~/.jagent/<userId>/downloads/<id>/} 一处 —— 也就是下载卡片背后的那份文件。
+ * {@code ~/.jagent/<userId>/downloads/<threadId>/} 一处 —— 也就是下载卡片背后的那份文件。
  * harness 那个工具仍然保留，用于「成品本来就是文件」或「内容太大不适合放进一次调用」的场合。
  *
  * <p>注册方式见 {@code AgentService.build()}：{@code builder.toolkit(...)}，

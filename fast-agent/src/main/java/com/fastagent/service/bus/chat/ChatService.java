@@ -26,7 +26,6 @@ import reactor.core.scheduler.Schedulers;
 
 import java.util.Map;
 import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -93,8 +92,8 @@ public class ChatService {
         groupId = groups.resolve(userId, groupId);
         Prepared p = prepare(groupId, userId, sessionId, text, modelId);
         String realId = p.sessionId();
-        String threadId = UUID.randomUUID().toString();
-        AppLog.info("受理 run: workspace=%s user=%s session=%s thread=%s model=%s text长度=%d",
+        String threadId = newThreadId();
+        AppLog.info("受理 run: group=%s user=%s session=%s thread=%s model=%s text长度=%d",
                 groupId, userId, realId, threadId, p.modelId(), text.length());
 
         // 同一会话若在生成中，先中断
@@ -102,8 +101,8 @@ public class ChatService {
 
         String key = key(userId, groupId, realId);
         running.add(key);
-        // 登记「本会话属于哪个分组」：交付文件时只有 (userId, sessionId)，靠这条查回来
-        artifacts.beginRun(userId, groupId, realId);
+        // 登记「本轮属于哪个分组、哪个 threadId」：交付文件时只有 (userId, sessionId)，靠这条查回来
+        artifacts.beginRun(userId, groupId, realId, threadId);
 
         HarnessAgent agent = agents.agentFor(userId, groupId, p.modelId());
         // 存量会话落盘的旧授权规则要现场迁移成「全放行」（落盘状态优先于构建配置）
@@ -168,10 +167,10 @@ public class ChatService {
                     artifacts.toolCallArgs(userId, sessionId, args.getToolCallId(), args.getDelta());
                 }
                 case TOOL_RESULT_END -> {
-                    // 记文件引用要在结果事件上：TOOL_CALL_END 时工具还没执行，
+                    // 记文件事件要在结果事件上：TOOL_CALL_END 时工具还没执行，
                     // write_file 的目标文件还不存在，那时解析路径一个都命中不了
                     ToolResultEndEvent result = (ToolResultEndEvent) ev;
-                    artifacts.toolCallCompleted(userId, groupIdOf(key), sessionId, result.getToolCallId());
+                    artifacts.toolCallCompleted(userId, sessionId, result.getToolCallId());
                 }
                 case AGENT_END -> {
                     running.remove(key);
@@ -200,6 +199,26 @@ public class ChatService {
     }
 
     // ---------- 发起一轮之前的前置步骤 ----------
+
+    private static final java.time.format.DateTimeFormatter THREAD_ID_FMT =
+            java.time.format.DateTimeFormatter.ofPattern("yyyyMMddHHmmssSSS");
+
+    /** 上一次发出的 threadId（毫秒值），保证同一毫秒内也不会重号且严格递增 */
+    private static long lastThreadMs;
+
+    /**
+     * 生成 threadId：<b>本地时间戳</b>（{@code yyyyMMddHHmmssSSS}）。
+     *
+     * <p>用时间戳而不是 UUID，是因为它天然有序 —— 会话目录下的文件按文件名排序
+     * 就是提问顺序，历史回看时「第 N 轮 ↔ 第 N 个文件」不需要额外的序号。
+     */
+    private static synchronized String newThreadId() {
+        long now = System.currentTimeMillis();
+        long v = Math.max(now, lastThreadMs + 1);
+        lastThreadMs = v;
+        return THREAD_ID_FMT.format(java.time.Instant.ofEpochMilli(v)
+                .atZone(java.time.ZoneId.systemDefault()));
+    }
 
     /** 会话准备的结果：真实 sessionId 与本轮生效的模型 */
     private record Prepared(String sessionId, String modelId) {

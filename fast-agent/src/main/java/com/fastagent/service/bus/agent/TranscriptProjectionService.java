@@ -143,7 +143,8 @@ public class TranscriptProjectionService {
                 if (content.isBlank()) {
                     continue;
                 }
-                MessageView v = new MessageView(role, content, "", timestampOf(ev), 0, 0, 0, 0L);
+                // 文件不在这里挂：transcript 里只有消息，文件由会话接口按轮次从事件流补上
+                MessageView v = new MessageView(role, content, "", timestampOf(ev), 0, 0, 0, 0L, List.of());
                 MessageView last = out.isEmpty() ? null : out.get(out.size() - 1);
                 if (last != null && "assistant".equals(last.role()) && "assistant".equals(role)) {
                     out.set(out.size() - 1, last.merge(v));

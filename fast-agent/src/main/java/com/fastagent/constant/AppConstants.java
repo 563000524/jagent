@@ -39,7 +39,6 @@ public final class AppConstants {
     public static final String SESSIONS_FILE = "sessions.json";
     public static final String AGENTS_MD = "AGENTS.md";
     public static final String MEMORY_MD = "MEMORY.md";
-    public static final String META_FILE = "meta.json";
     public static final String LOG_FILE = "fast-agent.log";
     public static final String SATOKEN_FILE = "satoken-sessions.json";
     /** 一次提问的消息流结束标记 */

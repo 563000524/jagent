@@ -2,6 +2,7 @@ package com.fastagent.service.biz.chat;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fastagent.entity.file.FileView;
 import com.fastagent.util.AppLog;
 import com.fastagent.util.UserPaths;
 import com.fastagent.constant.AppConstants;
@@ -128,7 +129,84 @@ public class ThreadStreamStore {
         return emitter;
     }
 
+    // ---------- 读取：某会话每一轮涉及的文件 ----------
+
+    /**
+     * 一次提问涉及的文件。
+     *
+     * @param threadId 这一轮的 threadId（时间戳生成，天然有序）
+     * @param files    本轮 {@code CUSTOM(file)} 事件里的文件，按出现顺序
+     */
+    public record Round(String threadId, List<FileView> files) {
+    }
+
+    /**
+     * 按轮次取文件：扫该会话目录下的所有 thread 文件（文件名就是时间戳，排序即时间序），
+     * 逐个抽 {@code CUSTOM(file)} 事件。
+     *
+     * <p>这就是「历史回看时文件挂在哪条回答下面」的全部依据 —— 不另存索引，
+     * 会话记录本身就是索引。
+     */
+    public List<Round> filesByRound(String userId, String groupId, String sessionId) {
+        Path dir = sessionDir(userId, groupId, sessionId);
+        if (!Files.isDirectory(dir)) {
+            return List.of();
+        }
+        List<Path> threads;
+        try (Stream<Path> list = Files.list(dir)) {
+            threads = list.filter(Files::isRegularFile)
+                    .filter((p) -> !p.getFileName().toString().endsWith(AppConstants.DONE_SUFFIX))
+                    .sorted(java.util.Comparator.comparing((Path p) -> p.getFileName().toString()))
+                    .toList();
+        } catch (IOException e) {
+            AppLog.warn("读取会话事件文件失败: %s — %s", dir, e.getMessage());
+            return List.of();
+        }
+        List<Round> out = new ArrayList<>();
+        for (Path t : threads) {
+            out.add(new Round(t.getFileName().toString(), filesOf(t)));
+        }
+        return out;
+    }
+
+    /** 一个 thread 文件里的文件事件；同一路径只留最后一条（重跑会产出同名文件） */
+    private List<FileView> filesOf(Path thread) {
+        Map<String, FileView> byPath = new java.util.LinkedHashMap<>();
+        try (Stream<String> lines = Files.lines(thread, StandardCharsets.UTF_8)) {
+            lines.forEach((line) -> {
+                if (line.isBlank()) {
+                    return;
+                }
+                try {
+                    ObjectNode n = (ObjectNode) mapper.readTree(line);
+                    if (!"CUSTOM".equals(n.path("type").asText()) || !"file".equals(n.path("name").asText())) {
+                        return;
+                    }
+                    com.fasterxml.jackson.databind.JsonNode v = n.path("value");
+                    String path = v.path("path").asText("");
+                    if (path.isBlank()) {
+                        return;
+                    }
+                    FileView view = new FileView(path,
+                            v.path("name").asText(""),
+                            v.path("size").asLong(0),
+                            v.path("action").asText(""),
+                            v.path("preview").asText("none"),
+                            v.hasNonNull("description") ? v.path("description").asText() : null);
+                    byPath.remove(path);
+                    byPath.put(path, view);
+                } catch (Exception ignored) {
+                    // 单行坏了不影响其余事件
+                }
+            });
+        } catch (IOException e) {
+            AppLog.warn("读取一轮事件失败: %s — %s", thread, e.getMessage());
+        }
+        return new ArrayList<>(byPath.values());
+    }
+
     // ---------- 内部 ----------
+
 
     /** 从 pos 起取完整行；每个事件补一个 pos（该行之后的字节偏移），供前端续读 */
     private StreamPage slice(Path path, long pos) {
@@ -186,10 +264,14 @@ public class ThreadStreamStore {
     }
 
     private Path pathOf(String userId, String groupId, String sessionId, String threadId) {
+        return sessionDir(userId, groupId, sessionId).resolve(segment(threadId));
+    }
+
+    /** 某会话的事件目录：{@code group/<groupId>/<sessionId>/}，里面一个 thread 一个文件 */
+    private Path sessionDir(String userId, String groupId, String sessionId) {
         return UserPaths.of(userId).root().resolve(AppConstants.GROUP_DIR)
                 .resolve(segment(groupId))
-                .resolve(segment(sessionId))
-                .resolve(segment(threadId));
+                .resolve(segment(sessionId));
     }
 
     /** 只凭 threadId + 登录用户定位文件（不向前端暴露 groupId / sessionId） */

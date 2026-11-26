@@ -1,14 +1,13 @@
 package com.fastagent.service.bus.artifact;
 
-import com.fastagent.constant.AppConstants;
-import com.fastagent.entity.artifact.ArtifactMeta;
-import com.fastagent.service.biz.artifact.FileRefStore;
-import com.fastagent.service.external.tool.ArtifactTool;
+import com.fastagent.entity.file.FileView;
+import com.fastagent.service.biz.chat.ThreadStreamStore;
 
 import com.fastagent.util.AppLog;
 import com.fastagent.util.UserPaths;
 import com.fastagent.util.JsonFiles;
 import io.agentscope.core.agent.RuntimeContext;
+import io.agentscope.core.event.CustomEvent;
 import io.agentscope.harness.agent.artifact.ArtifactDeliveryRequest;
 import io.agentscope.harness.agent.artifact.ArtifactDeliveryResult;
 import io.agentscope.harness.agent.artifact.ArtifactDeliveryTarget;
@@ -19,41 +18,28 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.TimeUnit;
-import java.util.stream.Stream;
 
 /**
- * agent 交付给用户的文件（下载卡片的实体）。
+ * agent 产出的文件：落盘到 {@code ~/.jagent/<userId>/downloads/<threadId>/}，
+ * 并在同一轮的事件流里追加一条 {@code CUSTOM(file)} 事件 —— 卡片与下载都只认这条事件。
  *
- * <p>本类实现 AgentScope harness 的 {@link ArtifactDeliveryTarget}：
- * 挂到 {@code HarnessAgent.Builder.artifactDeliveryTarget(...)} 上之后，harness 会注册一个名为
- * {@code deliver_artifact} 的内置工具，模型产出成品后调用它，harness 先在沙箱文件系统里把文件
- * 读成字节，再交到这里 —— 所以我们不需要拦截工具调用、也不需要扫盘找新文件。
+ * <p>本类实现 AgentScope harness 的 {@link ArtifactDeliveryTarget}：挂到
+ * {@code HarnessAgent.Builder.artifactDeliveryTarget(...)} 上之后，harness 会注册
+ * {@code deliver_artifact} 内置工具，模型产出成品后调用它，harness 先把文件读成字节再交过来。
  *
- * <p>落盘结构（{@code ~/.jagent/<userId>/group/<groupId>/downloads/}）：
- * <pre>
- * &lt;id&gt;/meta.json     归属与展示用元数据（见 {@link ArtifactMeta}）
- * &lt;id&gt;/&lt;文件名&gt;      文件副本
- * </pre>
- * 按分组收拢：同一个文件只属于一个分组，删分组时整目录一起清掉。查询接口
- * （{@link #list} / {@link #find}）只有 userId，靠遍历所有 {@code group/<groupId>/downloads/}
- * 或读 meta 里的 groupId 定位。
- *
- * <p><b>为什么放用户数据根而不是系统临时目录</b>：{@code %TEMP%} 会被系统清理程序随时清空，
- * 且多用户共用一个根、权限按会话隔离；放这里还能复用 {@code UserPaths} 的按用户隔离，
- * 与「配置属于用户」的既有口径一致。
+ * <p><b>没有索引文件</b>：哪个文件属于哪一轮，直接由落盘路径的 threadId 层和事件流本身表达。
+ * 查历史时读那一轮的事件流（{@link ThreadStreamStore#filesByRound}）即可，
+ * 不需要再维护一份「id → 路径」的清单 —— 那份清单本来就是事件流的副本。
  *
  * <p><b>为什么存副本而不是引用原文件</b>：原文件可能被后续 {@code edit_file} 改掉、
- * 或被用户删掉，引用会让卡片失效；副本也让下载接口不必去碰用户的项目目录。
+ * 或被用户删掉；副本也让下载接口不必去碰用户的项目目录。
  *
- * <p><b>注意</b>：{@code deliver()} 拿不到可靠的「当前工作空间」——它只收到 {@link RuntimeContext}。
- * 所以由 {@link #beginRun} 在每轮开始前显式登记，{@code deliver()} 再按 {@code (userId, sessionId)} 查回来。
+ * <p><b>注意</b>：{@code deliver()} 只收到 {@link RuntimeContext}（userId + sessionId），
+ * 拿不到 threadId。所以由 {@link #beginRun} 在每轮开始前登记，
+ * {@code deliver()} 再按 {@code (userId, sessionId)} 查回来。
  */
 @Service
 public class ArtifactService implements ArtifactDeliveryTarget {
@@ -61,21 +47,20 @@ public class ArtifactService implements ArtifactDeliveryTarget {
     /** 单文件上限。整份内容会先落到堆内存再写盘（harness 就是这么交过来的），必须设上限 */
     private static final long MAX_BYTES = 50L * 1024 * 1024;
 
-    /** 未再被引用的文件保留时长 */
-    private static final long TTL_MS = TimeUnit.DAYS.toMillis(7);
-    /** 清理检查的最小间隔，避免每轮对话都扫一遍目录 */
-    private static final long PRUNE_INTERVAL_MS = TimeUnit.HOURS.toMillis(1);
-
+    /** 事件里 {@code action} 的取值：交付成品 */
+    public static final String ACTION_DELIVERED = "delivered";
 
     @Autowired
-    private FileRefStore fileRefs;
+    private ThreadStreamStore streams;
 
-    /** key = userId/sessionId -> 本轮所在的分组 */
-    private final Map<String, String> runs = new ConcurrentHashMap<>();
+    /** key = userId/sessionId -> 本轮归属 */
+    private final Map<String, Run> runs = new ConcurrentHashMap<>();
     /** key = userId/sessionId/toolCallId -> 正在拼的参数（工具参数是逐字推来的） */
     private final Map<String, Pending> pending = new ConcurrentHashMap<>();
-    private volatile long lastPrune;
 
+    /** 一次运行期的归属：这一轮属于哪个分组、哪个 threadId */
+    private record Run(String groupId, String threadId) {
+    }
 
     /** 一次工具调用的中间态：工具名 + 累积的参数 JSON */
     private static final class Pending {
@@ -114,13 +99,13 @@ public class ArtifactService implements ArtifactDeliveryTarget {
     }
 
     /**
-     * 工具执行完：解析出 path，记一笔文件引用。
+     * 工具执行完：解析出 path，往本轮事件流里发一条 {@code CUSTOM(file)}。
      *
      * <p><b>必须挂在 {@code TOOL_RESULT_END} 上，不能挂在 {@code TOOL_CALL_END} 上</b>：
      * TOOL_CALL_END 只表示「参数推完了」，此刻工具还没执行 —— 对 {@code write_file}
      * 来说文件还不存在，按那时去解析路径会一个都命中不了。
      */
-    public void toolCallCompleted(String userId, String groupId, String sessionId, String toolCallId) {
+    public void toolCallCompleted(String userId, String sessionId, String toolCallId) {
         if (userId == null || sessionId == null || toolCallId == null) {
             return;
         }
@@ -130,7 +115,7 @@ public class ArtifactService implements ArtifactDeliveryTarget {
         }
         String path = pathOf(p.args.toString());
         if (path == null) {
-            AppLog.warn("工具参数里没有 path，跳过文件引用: session=%s tool=%s args=%s",
+            AppLog.warn("工具参数里没有 path，跳过文件事件: session=%s tool=%s args=%s",
                     sessionId, p.toolName, trimTo(p.args.toString(), 200));
             return;
         }
@@ -139,13 +124,13 @@ public class ArtifactService implements ArtifactDeliveryTarget {
             case "edit_file" -> "edit";
             default -> "read";
         };
-        try {
-            fileRefs.record(userId, groupId, sessionId,
-                    UserPaths.of(userId).workspaceDir(), path, action);
-        } catch (Exception e) {
-            // 分组可能刚被删掉（pathOf 会抛 404）；卡片是附加信息，不该影响生成
-            AppLog.warn("记录文件引用失败: session=%s path=%s — %s", sessionId, path, e.getMessage());
+        Path resolved = resolve(UserPaths.of(userId).workspaceDir(), userId, path);
+        if (resolved == null) {
+            AppLog.info("文件路径未解析到真实文件（已忽略）: session=%s action=%s path=%s",
+                    sessionId, action, path);
+            return;
         }
+        emitFile(userId, sessionId, resolved, action, null);
     }
 
     /** 从工具参数 JSON 里取路径；三种文件工具的字段都叫 path，另兼容两种写法 */
@@ -154,8 +139,7 @@ public class ArtifactService implements ArtifactDeliveryTarget {
             return null;
         }
         try {
-            com.fasterxml.jackson.databind.JsonNode node =
-                    JsonFiles.reader().readTree(json);
+            com.fasterxml.jackson.databind.JsonNode node = JsonFiles.reader().readTree(json);
             for (String key : new String[]{"path", "filePath", "file_path"}) {
                 com.fasterxml.jackson.databind.JsonNode v = node.get(key);
                 if (v != null && !v.isNull() && !v.asText().isBlank()) {
@@ -163,7 +147,7 @@ public class ArtifactService implements ArtifactDeliveryTarget {
                 }
             }
         } catch (Exception e) {
-            AppLog.warn("工具参数不是合法 JSON（跳过文件引用）: %s", trimTo(json, 200));
+            AppLog.warn("工具参数不是合法 JSON（跳过文件事件）: %s", trimTo(json, 200));
         }
         return null;
     }
@@ -174,18 +158,12 @@ public class ArtifactService implements ArtifactDeliveryTarget {
 
     // ---------- 运行期登记 ----------
 
-    /**
-     * 每轮对话开始前登记「这个会话属于哪个分组」。
-     *
-     * <p>发起一轮之前都要调；不登记的话交付出来的文件没有 groupId
-     * （不影响下载，只影响排查时看不清来源）。
-     */
-    public void beginRun(String userId, String groupId, String sessionId) {
-        if (userId == null || sessionId == null) {
+    /** 每轮对话开始前登记「这一轮属于哪个分组、哪个 threadId」 */
+    public void beginRun(String userId, String groupId, String sessionId, String threadId) {
+        if (userId == null || sessionId == null || threadId == null) {
             return;
         }
-        runs.put(key(userId, sessionId), groupId == null ? "" : groupId);
-        pruneIfDue(userId);
+        runs.put(key(userId, sessionId), new Run(groupId, threadId));
     }
 
     /** 一轮结束，摘掉登记与没走完的工具参数（例如生成被中断），避免无限增长 */
@@ -216,7 +194,6 @@ public class ArtifactService implements ArtifactDeliveryTarget {
         if (userId == null || userId.isBlank()) {
             return ArtifactDeliveryResult.fail("无法确定交付用户，本次未交付");
         }
-
         byte[] content = req.content();
         String name = safeName(firstNonBlank(req.fileName(), baseName(req.filePath())));
         String problem = check(content, name);
@@ -224,8 +201,9 @@ public class ArtifactService implements ArtifactDeliveryTarget {
             return ArtifactDeliveryResult.fail(problem);
         }
         try {
-            ArtifactMeta meta = save(userId, sessionId, name, content, req.description(), req.filePath());
-            return ArtifactDeliveryResult.success("已交付：" + meta.getName());
+            Path file = save(userId, sessionId, name, content);
+            emitFile(userId, sessionId, file, ACTION_DELIVERED, req.description());
+            return ArtifactDeliveryResult.success("已交付：" + name);
         } catch (Exception e) {
             AppLog.error(e, "交付文件失败: user=%s session=%s %s", userId, sessionId, name);
             return ArtifactDeliveryResult.fail("交付失败：" + name + "（" + e.getMessage() + "）");
@@ -235,7 +213,7 @@ public class ArtifactService implements ArtifactDeliveryTarget {
     /**
      * 我们自己的 {@code deliver_file} 工具的实现：模型**直接给内容**，不落工作空间的盘。
      *
-     * <p>这是「成品放哪儿」的正解 —— 见 {@link ArtifactTool} 的注释：harness 自带的
+     * <p>这是「成品放哪儿」的正解 —— 见 {@code ArtifactTool} 的注释：harness 自带的
      * {@code deliver_artifact} 只能交付工作空间里的文件，逼着模型先把成品写进用户的项目目录，
      * 用户看到自己的仓库里凭空多出一堆产物。走这条路，成品只存在于用户自己的下载目录里。
      *
@@ -253,48 +231,23 @@ public class ArtifactService implements ArtifactDeliveryTarget {
             return problem;
         }
         try {
-            ArtifactMeta meta = save(userId, sessionId, name, bytes, description, null);
-            return "已保存到用户的下载目录：" + meta.getName() + "（" + meta.getSize() + " 字节）";
+            Path file = save(userId, sessionId, name, bytes);
+            emitFile(userId, sessionId, file, ACTION_DELIVERED, description);
+            return "已保存到用户的下载目录：" + name + "（" + bytes.length + " 字节）";
         } catch (Exception e) {
             AppLog.error(e, "保存交付物失败: user=%s session=%s %s", userId, sessionId, name);
             return "保存失败：" + name + "（" + e.getMessage() + "）";
         }
     }
 
-    /** 交付物实体落盘：一个文件一个目录，meta.json 记归属 */
-    private ArtifactMeta save(String userId, String sessionId, String name, byte[] content,
-                              String description, String sourcePath) throws IOException {
-        String groupId = groupOf(userId, sessionId);
-        UserPaths paths = UserPaths.of(userId);
-        Path downloads = paths.downloadsDir(groupId);
-        Files.createDirectories(downloads);
-
-        // 同一会话里同名文件视为「同一个交付物的新版本」——重跑任务时覆盖它，
-        // 而不是留下两张同名卡片。
-        ArtifactMeta old = findByName(userId, sessionId, name);
-        String id = old != null ? old.getId() : newId();
-        Path dir = downloads.resolve(id);
+    /** 落盘：{@code downloads/<threadId>/<文件名>}，同名覆盖（同一轮重跑产出同名文件就是新版本） */
+    private Path save(String userId, String sessionId, String name, byte[] content) throws IOException {
+        Path dir = UserPaths.of(userId).downloadsDir().resolve(threadOf(userId, sessionId));
         Files.createDirectories(dir);
-
-        Files.write(dir.resolve(name), content);
-
-        ArtifactMeta meta = old != null ? old : new ArtifactMeta();
-        meta.setId(id);
-        meta.setName(name);
-        meta.setSize(content.length);
-        meta.setUserId(userId);
-        meta.setSessionId(sessionId);
-        meta.setGroupId(groupOf(userId, sessionId));
-        meta.setSourcePath(sourcePath);
-        meta.setDescription(trimTo(description, 300));
-        meta.setCreatedAt(System.currentTimeMillis());
-        JsonFiles.writer().writeValue(dir.resolve(AppConstants.META_FILE).toFile(), meta);
-
-        AppLog.info("交付文件: user=%s session=%s %s（%d 字节）来源=%s %s",
-                userId, sessionId, name, content.length,
-                sourcePath == null ? "（模型直接给内容）" : sourcePath,
-                old != null ? "（覆盖同名）" : "");
-        return meta;
+        Path file = dir.resolve(name);
+        Files.write(file, content);
+        AppLog.info("产出文件: user=%s session=%s %s（%d 字节）", userId, sessionId, file, content.length);
+        return file;
     }
 
     /** 落盘前的检查，返回可读的问题描述；没问题返回 null */
@@ -309,187 +262,100 @@ public class ArtifactService implements ArtifactDeliveryTarget {
         return null;
     }
 
-    // ---------- 查询（供 Controller 用） ----------
-
-    /** 某会话交付过的文件，按交付时间升序（前端据此挂到对应回答下面） */
-    public List<ArtifactMeta> list(String userId, String sessionId) {
-        if (sessionId == null) {
-            return List.of();
-        }
-        List<ArtifactMeta> out = new ArrayList<>();
-        // 只有 userId + sessionId，不知道在哪个分组：遍历所有 group/<groupId>/downloads/
-        for (Path root : downloadRoots(userId)) {
-            try (Stream<Path> dirs = Files.list(root)) {
-                for (Path dir : dirs.toList()) {
-                    ArtifactMeta meta = readMeta(userId, dir);
-                    if (meta != null && sessionId.equals(meta.getSessionId())) {
-                        out.add(meta);
-                    }
-                }
-            } catch (IOException e) {
-                AppLog.warn("读取交付文件列表失败: %s — %s", root, e.getMessage());
-            }
-        }
-        out.sort(Comparator.comparingLong(ArtifactMeta::getCreatedAt));
-        return out;
-    }
-
-    /** 按 id 取元数据，<b>并校验归属</b>；不属于该用户或不存在都返回 null（由调用方统一报 404） */
-    public ArtifactMeta find(String userId, String id) {
-        if (!isId(id)) {
-            return null;
-        }
-        for (Path root : downloadRoots(userId)) {
-            ArtifactMeta meta = readMeta(userId, root.resolve(id));
-            if (meta != null) {
-                return meta;
-            }
-        }
-        return null;
-    }
-
-    /** 一个交付文件的实体路径（meta 里的 groupId 就是分组 id） */
-    public Path fileOf(ArtifactMeta meta) {
-        return UserPaths.of(meta.getUserId()).downloadsDir(meta.getGroupId())
-                .resolve(meta.getId()).resolve(meta.getName());
-    }
-
-    /** 该用户所有分组的 downloads 目录（只返回存在的） */
-    private List<Path> downloadRoots(String userId) {
-        Path groupsRoot = UserPaths.of(userId).groupRoot();
-        if (!Files.isDirectory(groupsRoot)) {
-            return List.of();
-        }
-        List<Path> out = new ArrayList<>();
-        try (Stream<Path> groups = Files.list(groupsRoot)) {
-            for (Path group : groups.toList()) {
-                Path downloads = group.resolve(AppConstants.DOWNLOADS_DIR);
-                if (Files.isDirectory(downloads)) {
-                    out.add(downloads);
-                }
-            }
-        } catch (IOException e) {
-            AppLog.warn("枚举分组交付目录失败: %s", e.getMessage());
-        }
-        return out;
-    }
-
-    // ---------- 内部 ----------
-
-    private ArtifactMeta findByName(String userId, String sessionId, String name) {
-        for (ArtifactMeta m : list(userId, sessionId)) {
-            if (name.equals(m.getName())) {
-                return m;
-            }
-        }
-        return null;
-    }
-
-    /** 读一个目录下的 meta.json；目录名非法、文件缺失或解析失败都当作「不是我们的数据」 */
-    private ArtifactMeta readMeta(String userId, Path dir) {
-        String id = dir.getFileName().toString();
-        if (!isId(id) || !Files.isRegularFile(dir.resolve(AppConstants.META_FILE))) {
-            return null;
-        }
-        try {
-            ArtifactMeta m = JsonFiles.reader().readValue(dir.resolve(AppConstants.META_FILE).toFile(), ArtifactMeta.class);
-            // 归属校验：目录名是 id，光有 id 不代表有权限
-            if (m == null || !userId.equals(m.getUserId()) || !id.equals(m.getId())) {
-                return null;
-            }
-            String name = safeName(m.getName());
-            if (!name.equals(m.getName())) {
-                // meta 被手改过（文件名里带了路径分隔符之类），以净化后的为准
-                m.setName(name);
-            }
-            // 用当前扫描到的目录核对实体文件，不绕 fileOf(meta)：
-            // 存量 meta 的 groupId 可能为空（旧版没登记），按它拼路径会跑到 _anonymous
-            if (!Files.isRegularFile(dir.resolve(m.getName()))) {
-                return null;
-            }
-            return m;
-        } catch (Exception e) {
-            AppLog.warn("交付文件元数据无法解析（已跳过）: %s — %s", dir, e.getMessage());
-            return null;
-        }
-    }
+    // ---------- 事件 ----------
 
     /**
-     * 清理过期的交付文件。
-     *
-     * <p>只删「有我们自己写的 meta.json 且已过期」的目录 —— 这个目录是应用自己管的缓存区，
-     * 但万一用户往里放了别的东西，也不会被误删。
+     * 往本轮事件流追加一条 {@code CUSTOM(file)}：前端收到即在回答下方显示文件卡片，
+     * 刷新回看时重放同一份 JSONL 也能还原 —— 事件流是唯一事实来源。
      */
-    private void pruneIfDue(String userId) {
-        long now = System.currentTimeMillis();
-        if (now - lastPrune < PRUNE_INTERVAL_MS) {
+    private void emitFile(String userId, String sessionId, Path file, String action, String description) {
+        Run run = runs.get(key(userId, sessionId));
+        if (run == null) {
+            // 没有登记就发不出去（这一轮不属于任何 threadId），落盘已完成，只影响卡片
+            AppLog.warn("没有运行期登记，文件事件未发送: user=%s session=%s %s", userId, sessionId, file);
             return;
         }
-        lastPrune = now;
-
-        int removed = 0;
-        for (Path root : downloadRoots(userId)) {
-            try (Stream<Path> dirs = Files.list(root)) {
-                for (Path dir : dirs.toList()) {
-                    ArtifactMeta meta = readOwnMeta(dir);
-                    if (meta == null || now - meta.getCreatedAt() < TTL_MS) {
-                        continue;
-                    }
-                    if (deleteDir(dir)) {
-                        removed++;
-                    }
-                }
-            } catch (IOException e) {
-                AppLog.warn("清理过期交付文件失败: %s — %s", root, e.getMessage());
-            }
+        FileView view = FileView.of(file, action, trimTo(description, 300));
+        if (view == null) {
+            return;
         }
-        if (removed > 0) {
-            AppLog.info("已清理 %d 个过期交付文件（保留 %d 天）", removed,
-                    TTL_MS / TimeUnit.DAYS.toMillis(1));
+        Map<String, Object> value = new LinkedHashMap<>();
+        value.put("path", view.path());
+        value.put("name", view.name());
+        value.put("size", view.size());
+        value.put("action", view.action());
+        value.put("preview", view.preview());
+        if (view.description() != null) {
+            value.put("description", view.description());
         }
+        streams.append(userId, run.groupId(), sessionId, run.threadId(), new CustomEvent("file", value));
     }
 
-    /** 清理专用：只认结构，不做归属过滤（否则别的用户的残留永远清不掉） */
-    private ArtifactMeta readOwnMeta(Path dir) {
-        if (!isId(dir.getFileName().toString()) || !Files.isRegularFile(dir.resolve(AppConstants.META_FILE))) {
-            return null;
-        }
-        try {
-            return JsonFiles.reader().readValue(dir.resolve(AppConstants.META_FILE).toFile(), ArtifactMeta.class);
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
-    private static boolean deleteDir(Path dir) {
-        try (Stream<Path> walk = Files.walk(dir)) {
-            for (Path p : walk.sorted(Comparator.reverseOrder()).toList()) {
-                Files.deleteIfExists(p);
-            }
-            return true;
-        } catch (IOException e) {
-            AppLog.warn("删除过期交付文件失败: %s — %s", dir, e.getMessage());
-            return false;
-        }
-    }
-
-    private String groupOf(String userId, String sessionId) {
-        String ws = runs.get(key(userId, sessionId));
-        return ws == null ? "" : ws;
+    private String threadOf(String userId, String sessionId) {
+        Run run = runs.get(key(userId, sessionId));
+        return run == null ? "misc" : run.threadId();
     }
 
     private static String key(String userId, String sessionId) {
         return userId + "/" + sessionId;
     }
 
-    private static String newId() {
-        return UUID.randomUUID().toString().replace("-", "");
+    // ---------- 路径解析 ----------
+
+    /**
+     * 把模型给的路径解析成真实文件。
+     *
+     * <p>绝对路径直接用；相对路径依次试「数据根 / 数据根下与自己同名的目录 / workspace」。
+     * 命中后还要确认它确实在数据根之内 —— 模型理论上可能给出 {@code ..} 之类的路径。
+     */
+    private static Path resolve(Path ws, String userId, String rawPath) {
+        Path project = ws.getParent();
+        Path agentDir = ws.resolve(UserPaths.of(userId).userId());
+        java.util.List<Path> candidates = new java.util.ArrayList<>();
+        Path raw;
+        try {
+            raw = Path.of(rawPath.trim().replace('\\', '/'));
+        } catch (Exception e) {
+            return null;
+        }
+        if (raw.isAbsolute()) {
+            candidates.add(raw);
+        } else {
+            candidates.add(project.resolve(raw));
+            candidates.add(project.resolve(userId).resolve(raw));
+            candidates.add(agentDir.resolve(raw));
+        }
+        for (Path c : candidates) {
+            try {
+                if (!Files.isRegularFile(c)) {
+                    continue;
+                }
+                Path real = c.toRealPath();
+                if (!real.startsWith(safeReal(project))) {
+                    AppLog.warn("文件路径超出数据根，已忽略: %s", real);
+                    continue;
+                }
+                // .state 是自己的会话状态文件，不该出现在卡片上
+                if (real.startsWith(safeReal(ws.resolve(".state")))) {
+                    continue;
+                }
+                return real;
+            } catch (Exception ignored) {
+                // 候选不可用就试下一个
+            }
+        }
+        return null;
     }
 
-    /** id 只允许十六进制，避免 {@code ../} 之类把路径带出下载目录 */
-    private static boolean isId(String id) {
-        return id != null && id.matches("[0-9a-f]{8,64}");
+    private static Path safeReal(Path p) {
+        try {
+            return p.toRealPath();
+        } catch (Exception e) {
+            return p.toAbsolutePath().normalize();
+        }
     }
+
+    // ---------- 小工具 ----------
 
     private static String baseName(String path) {
         if (path == null) {

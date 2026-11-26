@@ -280,42 +280,20 @@ export const api = {
   sendRun,
   stopStream: (groupId, sessionId) => req('POST', '/api/chat/stop', { groupId, sessionId }),
 
-  // 交付给用户的文件（模型调用 deliver_artifact 时落盘）
-  /** 某会话交付过的文件，用于渲染下载卡片 */
-  listFiles: (groupId, sessionId) =>
-    req(
-      'POST',
-      `/api/files/list?groupId=${encodeURIComponent(groupId)}&sessionId=${encodeURIComponent(sessionId)}`
-    ),
+  // 文件动作：只认路径（事件流里的 CUSTOM(file) 事件带过来的绝对路径）
   /**
    * 另存为：后端弹系统保存框，用户选好路径后复制过去。
    * 返回 `{path, cancelled}`；取消时 path 是空串。
    *
-   * WebView 没有下载能力，桌面态只能走这条路（见后端 FileController 注释）。
+   * WebView 没有下载能力，桌面态只有这一条路（见后端 FileController 注释）。
    */
-  saveFileAs: (id) => req('POST', `/api/files/${encodeURIComponent(id)}/save-as`),
+  saveFileAs: (path) => req('POST', '/api/files/save-as', { path }),
   /** 用系统默认程序打开 */
-  openFile: (id) => req('POST', `/api/files/${encodeURIComponent(id)}/open`),
+  openFile: (path) => req('POST', '/api/files/open', { path }),
   /** 打开所在文件夹并选中 */
-  revealFile: (id) => req('POST', `/api/files/${encodeURIComponent(id)}/reveal`),
+  revealFile: (path) => req('POST', '/api/files/reveal', { path }),
   /** 取文件字节（预览用）：接口是 POST，不能再塞进 <img src> */
-  fetchFile: async (id) =>
-    (await reqRaw(`/api/files/${encodeURIComponent(id)}/raw`, {})).blob(),
-  /**
-   * 浏览器态下载：POST 取回 blob 再用临时链接触发保存。
-   * 桌面壳的 WebKit 存不了文件，那条路走 saveFileAs。
-   */
-  downloadFile: async (id, name) => {
-    const blob = await (await reqRaw(`/api/files/${encodeURIComponent(id)}/download`, {})).blob()
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = name || ''
-    document.body.appendChild(a)
-    a.click()
-    a.remove()
-    setTimeout(() => URL.revokeObjectURL(url), 1000)
-  },
+  fetchFile: async (path) => (await reqRaw('/api/files/raw', { path })).blob(),
 
   // 系统
   openLogDir: async () => (await req('POST', '/api/system/open-log-dir')).dir,

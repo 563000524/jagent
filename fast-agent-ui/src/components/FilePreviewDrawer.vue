@@ -6,7 +6,7 @@ import SourceView from './SourceView.vue'
 import { useFileActions } from '../utils/fileActions'
 
 const props = defineProps({
-  /** 要预览的文件（后端 ArtifactView）；null = 不显示 */
+  /** 要预览的文件（{path, name, size, preview, …}）；null = 不显示 */
   file: { type: Object, default: null }
 })
 const emit = defineEmits(['notify', 'close'])
@@ -51,7 +51,7 @@ async function load() {
   if (!f || kind.value === 'none' || (kind.value === 'text' && tooBig.value)) return
   loading.value = true
   try {
-    const blob = await api.fetchFile(f.id)
+    const blob = await api.fetchFile(f.path)
     if (kind.value === 'image') {
       imageUrl.value = URL.createObjectURL(blob)
     } else {
@@ -64,7 +64,7 @@ async function load() {
   }
 }
 
-watch(() => props.file?.id, load, { immediate: true })
+watch(() => props.file?.path, load, { immediate: true })
 onUnmounted(releaseImage)
 
 function onKey(e) {

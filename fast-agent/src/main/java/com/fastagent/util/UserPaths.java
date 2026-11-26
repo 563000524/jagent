@@ -20,8 +20,8 @@ import java.time.format.DateTimeFormatter;
  * ├── config.yaml                       系统提示词 / 温度 / 上下文条数
  * ├── group/&lt;groupId&gt;/
  * │   ├── sessions.json                 该分组的对话列表
- * │   ├── downloads/&lt;id&gt;/               交付文件（meta.json + 文件副本）
  * │   └── &lt;sessionId&gt;/&lt;threadId&gt;       一次提问的消息流（JSONL + .done）
+ * ├── downloads/&lt;threadId&gt;/             agent 产出的文件（一次提问一个目录）
  * ├── workspace/                        AgentScope 数据空间（按用户隔离）
  * │   ├── AGENTS.md                     空间级约定
  * │   └── &lt;userId&gt;/                     AgentScope 自己按 RuntimeContext 的 userId 再分一层
@@ -109,9 +109,14 @@ public final class UserPaths {
         return groupRoot().resolve(sanitize(groupId));
     }
 
-    /** 某分组的交付文件目录 */
-    public Path downloadsDir(String groupId) {
-        return groupDir(groupId).resolve(AppConstants.DOWNLOADS_DIR);
+    /**
+     * agent 产出的文件：{@code ~/.jagent/<userId>/downloads/}，<b>按用户、不按分组</b>。
+     *
+     * <p>里面按 threadId 一层（一次提问一个目录）：{@code downloads/<threadId>/<文件名>}。
+     * 路径本身就带着「哪一轮产出的」，所以不需要额外的元数据文件或索引。
+     */
+    public Path downloadsDir() {
+        return root.resolve(AppConstants.DOWNLOADS_DIR);
     }
 
     /**

@@ -88,12 +88,6 @@ let toastTimer = null
 /** 本组件是否已卸载：onMounted 里有 await，订阅要等 await 之后才注册，见 onMounted 末尾 */
 let unmounted = false
 
-/**
- * 会产出文件卡片的工具：交付成品 + 文件类操作。
- * 其他工具（搜索、命令、记忆…）不影响文件列表，没必要每次都拉一遍接口。
- */
-const FILE_TOOLS = new Set(['deliver_artifact', 'read_file', 'write_file', 'edit_file'])
-
 const currentSession = computed(
   () => sessions.value.find((s) => s.sessionId === currentId.value) || null
 )
@@ -147,7 +141,7 @@ function notify(msg) {
   toastTimer = setTimeout(() => (toast.value = ''), 3000)
 }
 
-/** 打开当前分组的数据目录（<用户目录>/.jagent/<u>/group/<groupId>/，含会话列表与交付文件） */
+/** 打开当前分组的数据目录（<用户目录>/.jagent/<u>/group/<groupId>/，含会话列表与每轮事件流） */
 async function openGroupDir() {
   try {
     await api.openGroupDir(currentGroupId.value)
@@ -178,8 +172,8 @@ function ensureStream(id) {
        */
       tools: [],
       /**
-       * 本轮涉及的文件（模型调 deliver_artifact 交付的 + 被读/写/改过的）。
-       * 由 refreshFiles() 拉取，只留本轮产生的那些。
+       * 本轮涉及的文件：由事件流里的 CUSTOM(file) 事件直接喂进来。
+       * 元素：{ path, name, size, action, preview, description }
        */
       files: []
     }
@@ -209,27 +203,13 @@ function resetStream(id) {
 }
 
 /**
- * 拉一次本会话涉及的文件（交付物 + 读/写/改过的），把**本轮**新产生的挑出来放进流式状态。
+ * 点卡片 → 右侧滑出预览；再点同一张则收起。
  *
- * 为什么按 startedAt 过滤：接口返回的是整个会话的（历史卡片由 ChatPanel 在 load() 里
- * 按时间挂到各自回答下），而这里只负责「正在生成/刚生成完的这一轮」，
- * 全量塞进来会让当前回答下面出现一堆往轮次的文件。
+ * <p>文件跟着 {@code CUSTOM(file)} 事件走：生成期间前端直接收到，
+ * 回看历史时由后端按轮次挂在消息上（{@code MessageView.files}）。
  */
-async function refreshFiles(sessionId) {
-  const st = streams[sessionId]
-  if (!st) return
-  try {
-    const list = (await api.listFiles(currentGroupId.value, sessionId)) || []
-    const since = st.startedAt || 0
-    st.files = since ? list.filter((f) => (f.createdAt || 0) >= since) : list
-  } catch (e) {
-    logFrontend('warn', `加载文件列表失败: ${e?.message || e}`)
-  }
-}
-
-/** 点卡片 → 右侧滑出预览；再点同一张则收起 */
 function openPreview(file) {
-  previewFile.value = previewFile.value?.id === file.id ? null : file
+  previewFile.value = previewFile.value?.path === file.path ? null : file
 }
 
 /** 按 toolCallId 找本轮的工具条目（同一条 run 内 id 唯一） */
@@ -707,12 +687,8 @@ onMounted(async () => {
       if (!p.sessionId) return
       flushDelta(p.sessionId)
       const t = findTool(p.sessionId, p.toolCallId)
-      if (t) {
-        t.status = 'done'
-        // 文件类工具跑完 => 后端已经把「涉及的文件」记下来了（交付工具则已落盘完成），
-        // 拉一次列表把卡片显示出来。数据以列表接口为准，不解析事件里的文本。
-        if (FILE_TOOLS.has(t.name)) refreshFiles(p.sessionId)
-      }
+      // 文件卡片不在这里拉：后端会在同一轮事件流里追加 CUSTOM(file)，由下面那个分支收
+      if (t) t.status = 'done'
     }),
     onEvent('agent:MODEL_CALL_END', (p) => {
       if (!p.sessionId || p.source || !p.usage) return
@@ -731,16 +707,32 @@ onMounted(async () => {
         if (t.status !== 'done') t.status = 'done'
       })
       if (st.startedAt) st.durationMs = Date.now() - st.startedAt
-      // 收尾再拉一次：最后一步交付可能没走到 TOOL_RESULT_END（例如被停止）
-      refreshFiles(p.sessionId)
       refreshSessions()
       if (showRecords.value) loadRecords()
       // 收尾 + 重载权威历史 + 放行队列，顺序与原因见 finishTurn
       finishTurn(p.sessionId)
     }),
     onEvent('agent:CUSTOM', (p) => {
-      // 只有流故障兜底帧用 CUSTOM(stream_error)，其余自定义事件忽略
-      if (!p.sessionId || p.source || p.name !== 'stream_error') return
+      if (!p.sessionId || p.source) return
+      // 自定义事件就两种：文件产出（CUSTOM(file)）与流故障兜底（CUSTOM(stream_error)）
+      if (p.name === 'file') {
+        const f = p.value || {}
+        if (!f.path) return
+        const st = ensureStream(p.sessionId)
+        // 同一轮同名文件被重写：删掉旧条目再追加，卡片只留最新那份
+        const i = (st.files || []).findIndex((x) => x.path === f.path)
+        if (i >= 0) st.files.splice(i, 1)
+        st.files.push({
+          path: f.path,
+          name: f.name || f.path,
+          size: Number(f.size) || 0,
+          action: f.action || '',
+          preview: f.preview || 'none',
+          description: f.description || ''
+        })
+        return
+      }
+      if (p.name !== 'stream_error') return
       flushDelta(p.sessionId)
       const st = ensureStream(p.sessionId)
       st.error = p.value?.message || '调用失败'
@@ -847,7 +839,7 @@ onUnmounted(() => {
             :stopping="stopping"
             :models="models"
             :model-id="currentModelId"
-            :preview-file-id="previewFile?.id || ''"
+            :preview-path="previewFile?.path || ''"
             :queue="currentQueue"
             :queue-sent="queueSent"
             :queue-paused="!!paused[currentId]"

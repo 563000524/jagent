@@ -15,8 +15,8 @@ const props = defineProps({
   models: { type: Array, default: () => [] },
   /** 当前会话生效的模型 id */
   modelId: { type: String, default: '' },
-  /** 右侧正在预览的文件 id，用于高亮对应的卡片 */
-  previewFileId: { type: String, default: '' },
+  /** 右侧正在预览的文件路径，用于高亮对应的卡片 */
+  previewPath: { type: String, default: '' },
   /** 待发送队列（生成中提交的消息排在这里，由外层在当前轮结束后依次发出） */
   queue: { type: Array, default: () => [] },
   /** 外层刚从队列里自动发出的一条：`{ sid, text, at }`，用来补一条本地用户气泡 */
@@ -192,7 +192,7 @@ const items = computed(() => {
     totalTokens: st.totalTokens || 0,
     // 本轮的工具调用过程（AgentScope 的 TOOL_CALL_* / TOOL_RESULT_* 事件）
     tools: st.tools || [],
-    // 本轮涉及的文件（交付物 + 读/写/改过的，见 GroupView.refreshFiles）
+    // 本轮涉及的文件（来自事件流的 CUSTOM(file)，见 GroupView 的事件订阅）
     files: st.files || []
   }
 
@@ -334,19 +334,13 @@ async function load() {
       messages.value = []
       return
     }
-    // 消息与交付文件并行取：两者互不依赖，串行只是白等一个来回
-    const [list, files] = await Promise.all([
-      api.getMessages(props.groupId, props.sessionId),
-      api.listFiles(props.groupId, props.sessionId).catch((e) => {
-        logFrontend('warn', `加载交付文件失败: ${e?.message || e}`)
-        return []
-      })
-    ])
+    const list = await api.getMessages(props.groupId, props.sessionId)
     // 元信息（时间 · 耗时 · token）在这里算一次并挂到消息上。
     // 放到模板里现算的话，流式期间每次重渲染都要对**每一条**历史回答重算
     // （toLocaleTimeString 不便宜），几十条 × 每秒几十次会明显吃主线程。
+    // 文件（files）由后端按轮次挂好，这里不再拼。
     const msgs = (list || []).map((m) => (m.role === 'assistant' ? { ...m, meta: metaParts(m) } : m))
-    messages.value = attachFiles(msgs, files || [])
+    messages.value = msgs
     pending.value = []
     await nextTick()
     scrollToBottom()
@@ -359,55 +353,6 @@ async function load() {
     // 接口失败也要发，否则队列会一直等一个不会到来的信号。
     emit('reloaded', props.sessionId)
   }
-}
-
-// ---------- 涉及的文件 ----------
-
-/**
- * 解析后端 Msg 的时间戳（`yyyy-MM-dd HH:mm:ss.SSS`）。
- *
- * 不直接用 `new Date(str)`：这个格式不是 ISO，WebKit 的解析结果不可靠；
- * 按本地时区逐字段构造，与后端写出的时区一致。
- */
-function parseTs(s) {
-  if (!s) return null
-  const m = String(s).match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?/)
-  if (!m) return null
-  return new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6], +(m[7] || 0)).getTime()
-}
-
-/**
- * 把涉及的文件挂到「时间上最接近的那条回答」下面。
- *
- * 不用「大于/小于」比较大小：消息时间戳是**这条消息被创建的时刻**，而文件是在一轮生成
- * 中途被碰到的，两者先后关系不固定（取决于时间戳打在消息头还是消息尾）。取最近的一条，
- * 两种口径下都指向同一条回答。
- */
-function attachFiles(msgs, files) {
-  if (!files || !files.length) return msgs
-  const out = msgs.map((m) => ({ ...m }))
-  const asst = []
-  out.forEach((m, i) => {
-    if (m.role === 'assistant') asst.push(i)
-  })
-  if (!asst.length) return out
-
-  for (const f of files) {
-    let target = asst[asst.length - 1]
-    let bestDiff = Infinity
-    for (const i of asst) {
-      const t = parseTs(out[i].timestamp)
-      if (t == null) continue
-      const diff = Math.abs(t - f.createdAt)
-      if (diff < bestDiff) {
-        bestDiff = diff
-        target = i
-      }
-    }
-    const m = out[target]
-    out[target] = { ...m, files: [...(m.files || []), f] }
-  }
-  return out
 }
 
 watch(
@@ -561,14 +506,15 @@ onMounted(() => scrollToBottom(true))
 
           <span v-if="m.streaming" class="caret"></span>
 
-          <!-- 本轮涉及的文件（交付物 + 读/写/改过的）。
+          <!-- 本轮涉及的文件：来自事件流里的 CUSTOM(file) 事件（实时），
+               历史回看时由后端按轮次挂在消息上。
                点卡片 → 右侧滑出预览；右键 → 另存为 / 打开 / 所在文件夹。 -->
           <div v-if="m.files && m.files.length" class="files">
             <FileCard
               v-for="f in m.files"
-              :key="f.id"
+              :key="f.path"
               :file="f"
-              :active="previewFileId === f.id"
+              :active="previewPath === f.path"
               @notify="(t) => emit('notify', t)"
               @preview="(f) => emit('preview', f)"
             />

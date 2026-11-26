@@ -27,10 +27,10 @@
 | 工具调用 | 内置文件读写、命令执行、脚本、记忆、子智能体等工具，支持逐项启停 |
 | 技能扩展 | 以 `SKILL.md` 定义可插拔能力包，由模型依据 `description` 判断是否加载 |
 | MCP 集成 | 支持配置 MCP 服务器，接入外部系统能力 |
-| 分组 | 左侧按分组组织对话，未指定分组的任务落入默认分组 `default`；分组自己的会话列表、交付文件、消息流存在 `~/.jagent/<userId>/group/<groupId>/` |
+| 分组 | 左侧按分组组织对话，未指定分组的任务落入默认分组 `default`；分组自己的会话列表与每轮事件流存在 `~/.jagent/<userId>/group/<groupId>/`，agent 产出的文件在 `~/.jagent/<userId>/downloads/<threadId>/` |
 | 分层记忆 | 用户数据空间的长期记忆与每日事实、会话上下文自动压缩两级协同（AgentScope 自动维护） |
 | 模型无关 | 遵循 OpenAI 兼容协议，可对接 DeepSeek、硅基流动、OpenAI 及本地 Ollama 等服务 |
-| 文件管理 | 模型读写与生成的文件自动归集为卡片列表，支持图片、Markdown、代码、CSV 的在线预览 |
+| 文件管理 | 每轮生成/改动过的文件以 `CUSTOM(file)` 事件写进该轮记录，界面直接显示在回答下方；支持预览与右键另存为 |
 | 多用户隔离 | 模型配置、密钥、记忆与技能按登录用户分目录存储 |
 
 ## 技术栈
@@ -85,23 +85,22 @@
 │   ├── src/main/java/com/fastagent/
 │   │   ├── Launcher.java        桌面入口（JavaFX 窗口）
 │   │   ├── HeadlessLauncher.java 无窗口入口（VSCode 启前端时用）
-│   │   ├── entity/              数据对象，按 agent/artifact/config/group/model 分域
+│   │   ├── entity/              数据对象，按 agent/config/file/group/model 分域
 │   │   ├── service/
 │   │   │   ├── biz/             原子能力（文件读写），按业务域分子包
 │   │   │   │   ├── auth/        AuthService（登录）
 │   │   │   │   ├── config/      ConfigService（config.yaml）
 │   │   │   │   ├── model/       ModelsService（models.json）
 │   │   │   │   ├── group/       GroupService（group.json）/ SessionService（sessions.json）
-│   │   │   │   ├── artifact/    FileRefStore（file-refs.json）
 │   │   │   │   └── chat/        ThreadStreamStore（消息流 JSONL）
 │   │   │   ├── bus/             业务领域操作，同样按业务域分子包
 │   │   │   │   ├── chat/        ChatService（对话编排）
 │   │   │   │   ├── agent/       AgentService / AgentRunner / TranscriptProjectionService
-│   │   │   │   └── artifact/    ArtifactService（交付物）
+│   │   │   │   └── artifact/    ArtifactService（产出文件落盘 + CUSTOM(file) 事件）
 │   │   │   ├── external/        拓展服务（tool/ 放自定义 AgentScope 工具，如 deliver_file）
-│   │   │   └── <域>/req|resp/   各业务域自己的请求 / 响应对象（当前只有 resp/）
+│   │   │   └── <域>/req|resp/   各业务域自己的请求 / 响应对象
 │   │   ├── config/              配置与拦截器（auth/ 子包放鉴权装配）
-│   │   ├── controller/          REST 接口，按领域分包；各域下 req/ resp/ 放请求与响应对象
+│   │   ├── web/                 REST 接口，按领域分包；各域下 req/ resp/ 放请求与响应对象
 │   │   ├── jfx/                 JavaFX 窗口与对话框（外壳，不参与业务）
 │   │   └── util/                AppLog（文件日志）、AppPaths（程序/数据目录）、UserPaths（按用户的数据路径）、AuthSupport 等
 │   ├── src/main/resources/      application.yml 与前端构建产物 static/
@@ -181,8 +180,8 @@ jpackage --type app-image --name FastAgent `
 │   ├── group.json       分组登记表
 │   ├── group/<groupId>/
 │   │   ├── sessions.json              该分组的会话索引
-│   │   ├── downloads/<id>/            交付文件（meta.json + 文件副本）
 │   │   └── <sessionId>/<threadId>     一次提问的事件流（JSONL + .done）
+│   ├── downloads/<threadId>/          agent 产出的文件（一次提问一个目录）
 │   ├── logs/yyyyMMdd/   按用户、按天归档的日志 fast-agent.log
 │   └── workspace/       AgentScope 数据空间（按用户隔离，同一用户的分组共用）
 │       ├── AGENTS.md    项目约定（可选，用户自己放，应用不代写）
@@ -200,7 +199,7 @@ jpackage --type app-image --name FastAgent `
 ### 分组数据目录
 
 创建分组只需名称与描述，对应的数据目录 `~/.jagent/<userId>/group/<groupId>/` 不存在时自动创建，
-里面放该分组自己的会话索引、交付文件与事件流（结构见上图）。AgentScope 数据空间按用户一份，不按分组切分。
+里面放该分组自己的会话索引与每轮事件流（结构见上图）。AgentScope 数据空间按用户一份，不按分组切分。
 
 删除分组默认仅移除登记记录，不涉及磁盘文件；显式指定 `purge=true` 时只删这个分组的
 `group/<groupId>/`，**不会动该用户的 workspace**（那份由该用户的所有分组共用）。

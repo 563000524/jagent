@@ -4,7 +4,7 @@ import FileIcon from './FileIcon.vue'
 import { useFileActions } from '../utils/fileActions'
 
 const props = defineProps({
-  /** 后端 ArtifactView：{ id, name, size, description, action, preview, createdAt, url } */
+  /** 文件视图：{ path, name, size, action, preview, description }（来自事件流 CUSTOM(file)） */
   file: { type: Object, required: true },
   /** 是否是当前预览中的那张卡（高亮用） */
   active: { type: Boolean, default: false }
