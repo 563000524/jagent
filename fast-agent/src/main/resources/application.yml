@@ -21,6 +21,21 @@ spring:
         # 开发期禁缓存，改完前端 Ctrl+R 就能看到效果
         period: 0
 
+# 会话由 Sa-Token 管理：token 本身不设绝对过期，靠「活跃超时 + 每次访问续期」滑动失效。
+# 具体时长在登录时按「30天免登录」是否勾选覆盖（见 AuthService）。
+sa-token:
+  token-name: Authorization
+  token-prefix: Bearer
+  timeout: -1
+  active-timeout: 86400
+  dynamic-active-timeout: true
+  auto-renew: true
+  is-concurrent: true
+  is-share: false
+  token-style: uuid
+  is-read-cookie: true
+  is-log: false
+
 logging:
   level:
     root: warn

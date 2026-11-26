@@ -18,8 +18,7 @@ export default defineConfig({
     port: 5173,
     proxy: {
       // 浏览器里 `npm run dev` 调试时把 API 转到本机后端。
-      // 桌面版后端默认随机端口，调试时请固定端口启动：
-      //   mvn spring-boot:run "-Dspring-boot.run.arguments=--server.port=18080"
+      // 后端请用 com.fastagent.HeadlessLauncher 启动（默认固定 18080，不开 JavaFX 窗口）。
       '/api': 'http://127.0.0.1:18080'
     }
   }

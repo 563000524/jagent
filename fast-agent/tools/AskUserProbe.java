@@ -1,5 +1,5 @@
-import com.fastagent.agent.AgentService;
-import com.fastagent.tool.AskUserTool;
+import com.fastagent.service.agent.AgentService;
+import com.fastagent.tool.agent.AskUserTool;
 import io.agentscope.core.model.ToolSchema;
 import io.agentscope.core.permission.PermissionContextState;
 import io.agentscope.core.permission.PermissionDecision;

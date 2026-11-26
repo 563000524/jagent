@@ -188,12 +188,12 @@ const items = computed(() => {
     reasoning: st.reasoning,
     // 光标只跟 running 走：写死 true 会让生成结束后光标一直闪
     streaming: !!st.running,
-    // 本轮耗时 / token：耗时前端自算，token 来自 AG-UI 的 CUSTOM(token_usage) 事件
+    // 本轮耗时 / token：耗时前端自算，token 来自 AgentScope 的 MODEL_CALL_END 事件
     durationMs: st.durationMs || 0,
     inputTokens: st.inputTokens || 0,
     outputTokens: st.outputTokens || 0,
     totalTokens: st.totalTokens || 0,
-    // 本轮的工具调用过程（AG-UI 的 TOOL_CALL_* 事件）
+    // 本轮的工具调用过程（AgentScope 的 TOOL_CALL_* / TOOL_RESULT_* 事件）
     tools: st.tools || [],
     // 本轮涉及的文件（交付物 + 读/写/改过的，见 WorkspaceView.refreshFiles）
     files: st.files || []
@@ -534,7 +534,7 @@ onMounted(() => scrollToBottom(true))
             <div class="reasoning-body">{{ m.reasoning }}</div>
           </details>
 
-          <!-- 工具调用过程（AG-UI 的 TOOL_CALL_* 事件）。
+          <!-- 工具调用过程（AgentScope 的 TOOL_CALL_* / TOOL_RESULT_* 事件）。
                默认折叠：一次任务可能读十几个文件，全展开会把回答挤出屏幕。
                折叠态只留「图标 + 名称 + 状态」，参数与结果点开才看。 -->
           <div v-if="m.tools && m.tools.length" class="tools">
@@ -842,7 +842,7 @@ onMounted(() => scrollToBottom(true))
   margin-top: 6px;
 }
 
-/* ---------- 工具调用卡片（AG-UI 的 TOOL_CALL_* 事件） ---------- */
+/* ---------- 工具调用卡片（AgentScope 的 TOOL_CALL_* / TOOL_RESULT_* 事件） ---------- */
 
 .tools {
   display: flex;

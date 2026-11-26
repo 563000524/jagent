@@ -1,4 +1,4 @@
-import com.fastagent.web.MessageView;
+import com.fastagent.controller.workspace.resp.MessageView;
 import io.agentscope.core.message.Msg;
 import io.agentscope.core.state.AgentState;
 import io.agentscope.core.state.JsonFileAgentStateStore;

@@ -118,32 +118,30 @@ function authHeader() {
   return token ? { Authorization: 'Bearer ' + token } : {}
 }
 
-// ---------- AG-UI 流式对话 ----------
+// ---------- AgentScope 原生事件流对话 ----------
 
 /**
- * 发起一轮 AG-UI run（POST /api/agui/run）—— 本项目唯一的对话通道。
+ * 发起一轮对话（POST /api/agent/run）—— 本项目唯一的对话通道。
  *
- * 两个容易记错的点：
- *  1. AG-UI 的 SSE 帧**只有 `data:` 行，没有 `event:` 行** —— 事件名在 JSON 的
- *     `type` 字段里（SCREAMING_SNAKE_CASE，如 TEXT_MESSAGE_CONTENT）；
- *  2. 请求体是 AG-UI 的 RunAgentInput 形态（threadId / runId / messages /
- *     forwardedProps），业务参数（workspaceId、modelId）走 forwardedProps 扩展点。
+ * SSE 帧就是 AgentScope 原生 AgentEvent 的 JSON，没有中间协议：
+ * type 为 AGENT_START / TEXT_BLOCK_DELTA / TOOL_CALL_START / REQUIRE_USER_CONFIRM /
+ * AGENT_END …；事件名只在 JSON 的 `type` 里，没有 `event:` 行。
+ * 后端额外补了 `sessionId` 字段（除 AGENT_START 外原生事件不带会话 id），
+ * 事件按 `agent:<type>` 广播。
  *
  * 解析仍用异步 XHR 增量读 responseText：EventSource 不支持 POST body 与自定义头。
- * 事件按 `agui:<type>` 广播，例如 `agui:TEXT_MESSAGE_CONTENT`。
  *
  * @param {string} [modelId] 本轮使用的模型；不传则后端按「会话上次用的 → 默认模型」解析
  * @param {Array}  [resume]  恢复被中断的那一轮：`[{interruptId, status, payload}]`。
  *   工具授权确认的 payload 是 `{approved:true}`；ask_user 的是 `{approved:true, editedArgs:{...}}`。
- *   带 resume 时不发 messages、不发 text（用户没有新输入，发的是对中断的答复）。
- * @returns {Promise<string>} threadId（即会话 id）
+ *   带 resume 时不发 text（用户没有新输入，发的是对中断的答复）。
+ * @returns {Promise<string>} sessionId（即会话 id）
  */
-function sendAguiRun(workspaceId, threadId, text, modelId, resume) {
-  const runId = 'run-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8)
+function sendRun(workspaceId, sessionId, text, modelId, resume) {
   const resuming = Array.isArray(resume) && resume.length > 0
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
-    xhr.open('POST', '/api/agui/run', true)
+    xhr.open('POST', '/api/agent/run', true)
     xhr.setRequestHeader('Content-Type', 'application/json')
     const token = getToken()
     if (token) xhr.setRequestHeader('Authorization', 'Bearer ' + token)
@@ -151,7 +149,7 @@ function sendAguiRun(workspaceId, threadId, text, modelId, resume) {
     let offset = 0
     let buffer = ''
     let settled = false
-    let sawRunStarted = false
+    let sawAgentStart = false
 
     const settleOk = (id) => {
       if (!settled) {
@@ -174,12 +172,12 @@ function sendAguiRun(workspaceId, threadId, text, modelId, resume) {
         return
       }
       if (!payload || !payload.type) return
-      if (payload.type === 'RUN_STARTED') {
+      if (payload.type === 'AGENT_START') {
         // 后端可能把空 threadId 换成新建的会话 id，以事件里的为准
-        sawRunStarted = true
-        settleOk(payload.threadId || threadId)
+        sawAgentStart = true
+        settleOk(payload.sessionId || sessionId)
       }
-      emit('agui:' + payload.type, payload)
+      emit('agent:' + payload.type, payload)
     }
 
     const drain = () => {
@@ -214,17 +212,20 @@ function sendAguiRun(workspaceId, threadId, text, modelId, resume) {
             settled = true
             reject(new Error(msg))
           } else {
-            emit('agui:RUN_ERROR', { threadId, message: msg })
+            emit('agent:CUSTOM', {
+              type: 'CUSTOM', name: 'stream_error',
+              value: { message: msg }, sessionId
+            })
           }
           return
         }
         // 一个事件都没收到就结束了（连通但没产出）：当作失败，别让界面一直转圈
-        if (!sawRunStarted && !settled) {
+        if (!sawAgentStart && !settled) {
           settled = true
           reject(new Error('服务端没有返回任何事件，请查看日志'))
           return
         }
-        settleOk(threadId)
+        settleOk(sessionId)
       }
     }
 
@@ -237,17 +238,11 @@ function sendAguiRun(workspaceId, threadId, text, modelId, resume) {
 
     xhr.send(
       JSON.stringify({
-        threadId: threadId || '',
-        runId,
+        threadId: sessionId || '',
+        workspaceId,
+        modelId: modelId || '',
         // 恢复轮不带用户消息：正文接着上一轮的半截回答往下写
-        ...(resuming
-          ? { resume }
-          : {
-              text,
-              // 标准 AG-UI 客户端形态：后端优先读 text，读不到才从 messages 里取最后一条 user 消息
-              messages: [{ id: 'msg-' + runId, role: 'user', content: text }]
-            }),
-        forwardedProps: { workspaceId, modelId: modelId || '' }
+        ...(resuming ? { resume } : { text })
       })
     )
   })
@@ -257,7 +252,8 @@ function sendAguiRun(workspaceId, threadId, text, modelId, resume) {
 
 export const api = {
   // 登录
-  login: (username, password) => req('POST', '/api/auth/login', { username, password }),
+  login: (username, password, rememberMe = false) =>
+    req('POST', '/api/auth/login', { username, password, rememberMe: !!rememberMe }),
   logout: () => req('POST', '/api/auth/logout'),
   me: () => req('GET', '/api/auth/me'),
 
@@ -288,8 +284,8 @@ export const api = {
   setSessionFullAccess: (wid, sid, fullAccess) =>
     req('POST', `/api/workspaces/${wid}/sessions/${sid}/full-access`, { fullAccess: !!fullAccess }),
 
-  // 对话（AG-UI 协议通道：事件按 `agui:<TYPE>` 广播）
-  sendAguiRun,
+  // 对话（AgentScope 原生事件流：事件按 `agent:<TYPE>` 广播）
+  sendRun,
   stopStream: (workspaceId, sessionId) => req('POST', '/api/chat/stop', { workspaceId, sessionId }),
   getStreamSnapshot: (workspaceId, sessionId) =>
     req('GET', `/api/chat/snapshot?workspaceId=${encodeURIComponent(workspaceId)}&sessionId=${encodeURIComponent(sessionId)}`),

@@ -7,6 +7,7 @@ const emit = defineEmits(['logged'])
 
 const username = ref('cjh')
 const password = ref('')
+const rememberMe = ref(false)
 const loading = ref(false)
 const error = ref('')
 
@@ -19,7 +20,7 @@ async function submit() {
   loading.value = true
   error.value = ''
   try {
-    const res = await api.login(u, password.value)
+    const res = await api.login(u, password.value, rememberMe.value)
     setToken(res.token)
     logFrontend('info', `登录成功: ${res.userId}`)
     emit('logged', res)
@@ -63,6 +64,11 @@ onMounted(() => {
           autocomplete="current-password"
           placeholder="请输入密码"
         />
+      </label>
+
+      <label class="remember">
+        <input v-model="rememberMe" type="checkbox" />
+        <span>30天免登录</span>
       </label>
 
       <div v-if="error" class="error">⚠ {{ error }}</div>
@@ -125,8 +131,22 @@ onMounted(() => {
   color: var(--text-2);
 }
 
+.remember {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.remember input {
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+
 .login-btn {
-  margin-top: 4px;
+  margin-top: 0;
   width: 100%;
   padding: 9px 0;
   font-size: 14px;

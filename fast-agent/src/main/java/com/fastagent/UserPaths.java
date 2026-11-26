@@ -1,5 +1,10 @@
 package com.fastagent;
 
+import com.fastagent.entity.workspace.Workspace;
+import com.fastagent.service.artifact.ArtifactService;
+import com.fastagent.service.chat.ChatService;
+import com.fastagent.service.model.ModelsService;
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;

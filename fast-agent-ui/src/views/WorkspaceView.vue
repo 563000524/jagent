@@ -28,12 +28,12 @@ const previewFile = ref(null)
 /**
  * 待处理的「人机交互中断」，按会话存：`sessionId -> { list, answers }`。
  *
- * <p>中断不是普通的流式事件：后端把它挂在 `RUN_FINISHED.outcome.interrupts[]` 上，
- * 并且缓存起来等前端 resume。语义上这一轮**没有结束**（模型在等你的答复），
+ * <p>中断来自 AgentScope 原生事件 `REQUIRE_USER_CONFIRM`（后端按工具调用拆成一条一条，
+ * 并缓存等前端 resume）。语义上这一轮**没有结束**（模型在等你的答复），
  * 所以 `st.running = false` 的同时表单必须一直挂着，直到用户答复完并把 resume 发回去。
  *
- * <p>为什么要排队：一次 RUN_FINISHED 可能带**多个**中断 —— 权限确认是「每个待确认的
- * 工具调用一条」（模型同一步里调了两个 write_file 就是两条），核心层恢复时要求这些
+ * <p>为什么要排队：一条 REQUIRE_USER_CONFIRM 可能带**多个**待确认工具调用
+ * （模型同一步里调了两个 write_file 就是两条），核心层恢复时要求这些
  * 中断在**同一次** resume 里一起答复（见 ReActAgent$CallExecution.validateAndAcceptConfirmResults：
  * 一条答复只能对应一个待确认调用，重复或对不上都会抛 IllegalStateException）。
  * 所以这里逐条问、答完凑成一批再提交。
@@ -86,7 +86,7 @@ const queueSent = ref(null)
 /**
  * 队列暂停标记：`sessionId -> true`。
  *
- * <p>用户按「停止」时置上 —— 否则那一轮的 RUN_FINISHED 一到，队列立刻自己往下发，
+ * <p>用户按「停止」时置上 —— 否则那一轮的 AGENT_END 一到，队列立刻自己往下发，
  * 界面上看起来就是「停止没生效」。暂停后队列原样留着，等用户点「继续发送」；
  * 也可以直接在输入框里发新消息（默认当作「继续」）。
  */
@@ -229,10 +229,10 @@ function ensureStream(id) {
       inputTokens: 0,
       outputTokens: 0,
       totalTokens: 0,
-      /** 本轮开始时间，AG-UI 不下发耗时，由前端自己算 */
+      /** 本轮开始时间，原生事件不下发耗时，由前端自己算 */
       startedAt: 0,
       /**
-       * 工具调用过程（AG-UI 的 TOOL_CALL_* 事件）。
+       * 工具调用过程（AgentScope 的 TOOL_CALL_* / TOOL_RESULT_* 事件）。
        * 元素：{ id, name, args, status: running|awaiting|done, result }
        */
       tools: [],
@@ -305,16 +305,16 @@ function findTool(threadId, toolCallId) {
  * 主线程占满，表现就是「生成时页面点不动」。
  *
  * 这里把增量先攒进缓冲，最多每 16ms 落到响应式状态一次：渲染次数降一到两个
- * 数量级，视觉上仍是连续出字。所有收尾路径（RUN_FINISHED / 停止 / 新一轮 / 卸载）都必须
+ * 数量级，视觉上仍是连续出字。所有收尾路径（AGENT_END / 停止 / 新一轮 / 卸载）都必须
  * 先 flush，否则会丢字。
  */
 const FLUSH_MS = 16
-const deltaBuf = new Map() // threadId -> { content, reasoning, args: Map<toolCallId, string>, timer }
+const deltaBuf = new Map() // threadId -> { content, reasoning, args, results, timer }
 
 function bufFor(threadId) {
   let b = deltaBuf.get(threadId)
   if (!b) {
-    b = { content: '', reasoning: '', args: new Map(), timer: 0 }
+    b = { content: '', reasoning: '', args: new Map(), results: new Map(), timer: 0 }
     deltaBuf.set(threadId, b)
   }
   return b
@@ -342,6 +342,13 @@ function flushDelta(threadId) {
       if (t) t.args += txt
     })
     b.args.clear()
+  }
+  if (b.results.size) {
+    b.results.forEach((txt, id) => {
+      const t = findTool(threadId, id)
+      if (t) t.result += txt
+    })
+    b.results.clear()
   }
 }
 
@@ -382,7 +389,7 @@ function stopPolling() {
 
 function startPolling(sessionId) {
   stopPolling()
-  // 2 秒一次：这只是 AG-UI 事件通道失效时的兜底。原来 250ms 会在整轮生成期间
+  // 2 秒一次：这只是原生事件通道失效时的兜底。原来 250ms 会在整轮生成期间
   // 持续拉取整段回答（每秒 4 次 × 几十 KB），白白占带宽和主线程。
   pollTimer = setInterval(async () => {
     try {
@@ -512,11 +519,11 @@ async function sendTo(sid, text, fromQueue = false) {
   }
   if (fromQueue) queueSent.value = { sid, text, at: Date.now() }
 
-  logFrontend('info', `发送(AG-UI): ws=${props.workspace.id} session=${sid} 长度=${text.length}`)
+  logFrontend('info', `发送: ws=${props.workspace.id} session=${sid} 长度=${text.length}`)
 
   try {
     // 带上该会话的模型：切换后立即生效，同时后端会把它记到该会话上
-    const realId = await api.sendAguiRun(props.workspace.id, sid, text, modelFor(sid))
+    const realId = await api.sendRun(props.workspace.id, sid, text, modelFor(sid))
     if (realId && realId !== sid) rekey(sid, realId)
     if (currentId.value === (realId || sid)) startPolling(currentId.value)
     await refreshSessions()
@@ -524,7 +531,7 @@ async function sendTo(sid, text, fromQueue = false) {
   } catch (e) {
     st.running = false
     st.error = String(e?.message || e)
-    logFrontend('error', `sendAguiRun 失败: ${st.error}`)
+    logFrontend('error', `sendRun 失败: ${st.error}`)
     if (st.error.includes('模型')) notify('请先到「配置中心 → 模型配置」添加模型并填写 API Key')
     return false
   }
@@ -609,7 +616,7 @@ function queueReorder({ from, to }) {
 }
 
 /**
- * 本轮收尾的唯一入口：RUN_FINISHED、RUN_ERROR、轮询兜底三条路都走这里。
+ * 本轮收尾的唯一入口：AGENT_END、CUSTOM(stream_error)、轮询兜底三条路都走这里。
  *
  * <p>三件事：把 `running` 落下来、必要时递增 `seq`（触发 ChatPanel 重载权威历史）、
  * 再放行队列。**顺序不能乱，也不能挤在同一个 tick 里** —— 立刻出队的话，下一轮一进
@@ -685,7 +692,7 @@ function resumeQueue() {
 async function stop() {
   const sid = currentId.value
   stopping.value = true
-  // 队列里还有消息就先标暂停：这一轮结束后 RUN_FINISHED 一到，队列会自己往下发，
+  // 队列里还有消息就先标暂停：这一轮结束后 AGENT_END 一到，队列会自己往下发，
   // 那种「按了停止却接着冒出下一条」的行为是错的。暂停后等用户点「继续发送」。
   if (queue[sid]?.length) paused[sid] = true
   try {
@@ -731,8 +738,8 @@ async function resumeSession(sid, box) {
   if (!st.startedAt) st.startedAt = Date.now()
   stopPolling()
   try {
-    await api.sendAguiRun(props.workspace.id, sid, '', currentModelId.value, resume)
-    // 成功：RUN_STARTED 已置回 running，这一批中断作废
+    await api.sendRun(props.workspace.id, sid, '', currentModelId.value, resume)
+    // 成功：AGENT_START 已置回 running，这一批中断作废
     delete interrupts[sid]
     startPolling(sid)
   } catch (e) {
@@ -792,36 +799,40 @@ onMounted(async () => {
     logFrontend('error', `加载会话失败: ${e?.message || e}`)
   }
 
-  // AG-UI 事件流：事件名就是协议里的 type（见 api/bridge.js 的 sendAguiRun）。
-  // 全项目只有这一条对话通道，没有第二套自定义协议要兼容。
+  // AgentScope 原生事件流：事件名就是 AgentEventType（见 api/bridge.js 的 sendRun）。
+  // sessionId 是后端补的传输字段，用来区分同时跑的多个会话。
   offs = [
-    onEvent('agui:RUN_STARTED', (p) => {
-      const st = ensureStream(p.threadId)
+    onEvent('agent:AGENT_START', (p) => {
+      // 子 agent 也会转发自己的生命周期事件（source 非空），不能让它清掉父轮的中断
+      if (!p.sessionId || p.source) return
+      const st = ensureStream(p.sessionId)
       st.running = true
       st.error = ''
       // 新一轮已经开始，上一批中断已经被答复（resume）或作废
-      delete interrupts[p.threadId]
+      delete interrupts[p.sessionId]
     }),
-    onEvent('agui:TEXT_MESSAGE_CONTENT', (p) => {
+    onEvent('agent:TEXT_BLOCK_DELTA', (p) => {
+      if (!p.sessionId) return
       // 状态变更走缓冲，不要在事件回调里直接改响应式状态（见「高频增量的批量落库」）
-      const st = ensureStream(p.threadId)
+      const st = ensureStream(p.sessionId)
       if (!st.running) st.running = true
-      const b = bufFor(p.threadId)
+      const b = bufFor(p.sessionId)
       b.content += p.delta || ''
-      scheduleFlush(p.threadId, b)
+      scheduleFlush(p.sessionId, b)
     }),
-    onEvent('agui:REASONING_MESSAGE_CONTENT', (p) => {
-      const st = ensureStream(p.threadId)
+    onEvent('agent:THINKING_BLOCK_DELTA', (p) => {
+      if (!p.sessionId) return
+      const st = ensureStream(p.sessionId)
       if (!st.running) st.running = true
-      const b = bufFor(p.threadId)
+      const b = bufFor(p.sessionId)
       b.reasoning += p.delta || ''
-      scheduleFlush(p.threadId, b)
+      scheduleFlush(p.sessionId, b)
     }),
-    onEvent('agui:TOOL_CALL_START', (p) => {
+    onEvent('agent:TOOL_CALL_START', (p) => {
+      if (!p.sessionId) return
       // 工具相关事件都低频：先落库再处理，保证与增量之间的顺序
-      flushDelta(p.threadId)
-      const st = ensureStream(p.threadId)
-      st.tools.push({
+      flushDelta(p.sessionId)
+      ensureStream(p.sessionId).tools.push({
         id: p.toolCallId,
         name: p.toolCallName,
         args: '',
@@ -829,72 +840,98 @@ onMounted(async () => {
         result: ''
       })
     }),
-    onEvent('agui:TOOL_CALL_ARGS', (p) => {
-      if (!p.delta) return
+    onEvent('agent:TOOL_CALL_DELTA', (p) => {
+      if (!p.sessionId || !p.delta) return
       // 参数也是逐字推的，同样走缓冲
-      const b = bufFor(p.threadId)
+      const b = bufFor(p.sessionId)
       b.args.set(p.toolCallId, (b.args.get(p.toolCallId) || '') + p.delta)
-      scheduleFlush(p.threadId, b)
+      scheduleFlush(p.sessionId, b)
     }),
-    onEvent('agui:TOOL_CALL_END', (p) => {
-      flushDelta(p.threadId)
-      const t = findTool(p.threadId, p.toolCallId)
+    onEvent('agent:TOOL_CALL_END', (p) => {
+      if (!p.sessionId) return
+      flushDelta(p.sessionId)
+      const t = findTool(p.sessionId, p.toolCallId)
       // 参数流结束，进入「等待结果」态
       if (t && t.status === 'running') t.status = 'awaiting'
     }),
-    onEvent('agui:TOOL_CALL_RESULT', (p) => {
-      flushDelta(p.threadId)
-      const t = findTool(p.threadId, p.toolCallId)
+    onEvent('agent:TOOL_RESULT_START', (p) => {
+      if (!p.sessionId) return
+      flushDelta(p.sessionId)
+      const t = findTool(p.sessionId, p.toolCallId)
       if (t) {
-        t.status = 'done'
-        t.result = p.content || ''
-        // 文件类工具跑完 => 后端已经把「涉及的文件」记下来了（交付工具则已落盘完成），
-        // 拉一次列表把卡片显示出来。数据以列表接口为准，不解析事件里的文本。
-        if (FILE_TOOLS.has(t.name)) refreshFiles(p.threadId)
+        t.status = 'awaiting'
+        t.result = ''
       }
     }),
-    onEvent('agui:CUSTOM', (p) => {
-      // 只关心 token 用量，其余自定义事件忽略
-      if (p.name !== 'token_usage') return
-      const st = ensureStream(p.threadId)
-      const cum = (p.value && p.value.cumulative) || {}
-      if (cum.inputTokens != null) st.inputTokens = cum.inputTokens
-      if (cum.outputTokens != null) st.outputTokens = cum.outputTokens
-      if (cum.totalTokens != null) st.totalTokens = cum.totalTokens
+    onEvent('agent:TOOL_RESULT_TEXT_DELTA', (p) => {
+      if (!p.sessionId || !p.delta) return
+      const b = bufFor(p.sessionId)
+      b.results.set(p.toolCallId, (b.results.get(p.toolCallId) || '') + p.delta)
+      scheduleFlush(p.sessionId, b)
     }),
-    onEvent('agui:RUN_FINISHED', (p) => {
+    onEvent('agent:TOOL_RESULT_END', (p) => {
+      if (!p.sessionId) return
+      flushDelta(p.sessionId)
+      const t = findTool(p.sessionId, p.toolCallId)
+      if (t) {
+        t.status = 'done'
+        // 文件类工具跑完 => 后端已经把「涉及的文件」记下来了（交付工具则已落盘完成），
+        // 拉一次列表把卡片显示出来。数据以列表接口为准，不解析事件里的文本。
+        if (FILE_TOOLS.has(t.name)) refreshFiles(p.sessionId)
+      }
+    }),
+    onEvent('agent:MODEL_CALL_END', (p) => {
+      if (!p.sessionId || p.source || !p.usage) return
+      const st = ensureStream(p.sessionId)
+      // 原生事件自带单次调用的 ChatUsage，快照取的是同一份最新累计值
+      if (p.usage.inputTokens != null) st.inputTokens = p.usage.inputTokens
+      if (p.usage.outputTokens != null) st.outputTokens = p.usage.outputTokens
+      if (p.usage.totalTokens != null) st.totalTokens = p.usage.totalTokens
+    }),
+    onEvent('agent:REQUIRE_USER_CONFIRM', (p) => {
+      if (!p.sessionId || p.source) return
+      flushDelta(p.sessionId)
+      // 一条事件可能带多个待确认工具调用：拆成一条一个表单，id 用 toolCallId
+      // （后端恢复时正是按这个 id 找原始 ToolUseBlock 构造 ConfirmResult）
+      const ints = (p.toolCalls || [])
+        .filter((tc) => tc && tc.id)
+        .map((tc) => ({ ...p, id: tc.id, toolCalls: [tc] }))
+      if (!ints.length) return
+      setInterrupts(p.sessionId, ints)
+      const asking = new Set(ints.map((it) => it.id))
+      ensureStream(p.sessionId).tools.forEach((t) => {
+        if (asking.has(t.id) && t.status !== 'done') t.status = 'awaiting'
+      })
+      logFrontend('info', `本轮等待用户处理：中断 ${ints.length} 项`)
+    }),
+    onEvent('agent:AGENT_END', (p) => {
+      if (!p.sessionId || p.source) return
       // 先落库：最后几个 token 可能还躺在缓冲里，不 flush 会少字
-      flushDelta(p.threadId)
-      const st = ensureStream(p.threadId)
-      // 中断（工具授权确认 / agent 提问）：AG-UI 没有独立的 INTERRUPT 事件，
-      // 中断挂在 RUN_FINISHED 的 outcome 上（outcome.type = 'interrupt'）。
-      // 语义上这一轮**没结束** —— 模型停在那儿等答复，表单要让用户接着处理。
-      const ints = Array.isArray(p.outcome?.interrupts) ? p.outcome.interrupts : []
-      if (ints.length) setInterrupts(p.threadId, ints)
-      // 正在等确认的那个工具调用还没执行完，别标成 done（其余收尾的照旧标掉）
-      const asking = new Set(ints.map((it) => it?.toolCallId).filter(Boolean))
+      flushDelta(p.sessionId)
+      const st = ensureStream(p.sessionId)
+      // 停在等用户答复时语义上这一轮**没结束**：不重载、不放行队列
+      const waiting = !!(interrupts[p.sessionId]?.list?.length)
+      const asking = new Set((interrupts[p.sessionId]?.list || []).map((it) => it.id))
       st.tools.forEach((t) => {
         if (t.status !== 'done' && !asking.has(t.id)) t.status = 'done'
       })
-      // AG-UI 不下发耗时，前端从发起算到收尾
       if (st.startedAt) st.durationMs = Date.now() - st.startedAt
-      // 收尾再拉一次：最后一步交付可能没走到 TOOL_CALL_RESULT（例如被中断），
-      // 而且此刻也顺手把这轮的文件与历史对齐
-      refreshFiles(p.threadId)
+      // 收尾再拉一次：最后一步交付可能没走到 TOOL_RESULT_END（例如被中断）
+      refreshFiles(p.sessionId)
       refreshSessions()
       if (showRecords.value) loadRecords()
-      if (ints.length) logFrontend('info', `本轮等待用户处理：中断 ${ints.length} 项`)
       // 收尾 + 重载权威历史 + 放行队列，顺序与原因见 finishTurn
-      finishTurn(p.threadId, { reload: !ints.length, pump: !ints.length })
+      finishTurn(p.sessionId, { reload: !waiting, pump: !waiting })
     }),
-    onEvent('agui:RUN_ERROR', (p) => {
-      if (!p.threadId) return
-      flushDelta(p.threadId)
-      const st = ensureStream(p.threadId)
-      st.error = p.message || '调用失败'
+    onEvent('agent:CUSTOM', (p) => {
+      // 只有流故障兜底帧用 CUSTOM(stream_error)，其余自定义事件忽略
+      if (!p.sessionId || p.source || p.name !== 'stream_error') return
+      flushDelta(p.sessionId)
+      const st = ensureStream(p.sessionId)
+      st.error = p.value?.message || '调用失败'
       logFrontend('error', `生成失败: ${st.error}`)
       // 出错也要收尾并放行队列，否则剩下的消息永远发不出去
-      finishTurn(p.threadId)
+      finishTurn(p.sessionId)
     })
   ]
 

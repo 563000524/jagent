@@ -8,11 +8,11 @@ import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
  * 只是这一轮「没结束」（后端在等 resume），所以卡片会一直挂到用户处理完。
  * 挂载点见 `ChatPanel.vue` 的 `<slot name="interrupt" />`。
  *
- * 数据来自 AG-UI 的 `RUN_FINISHED.outcome.interrupts[]`（后端同时把它存进状态快照，
- * 刷新页面后能恢复）。两种形态靠 `metadata.agentscope.interruptKind` 区分：
+ * 数据来自 AgentScope 原生 `REQUIRE_USER_CONFIRM` 事件（后端拆成一条工具调用一条，
+ * 同时存进状态快照，刷新页面后能恢复）。事件自带 `toolCalls[0]`：
  *
- *  - `permission_confirm`：工具授权，只有「允许 / 拒绝」；
- *  - 工具名是 `ask_user` 时按 `metadata.toolInput.questions` 渲染**一题一页**的表单：
+ *  - 普通工具授权：只有「允许 / 拒绝」；
+ *  - 工具名是 `ask_user` 时按工具参数 `questions` 渲染**一题一页**的表单：
  *    单选（single）/ 多选（multiple）/ 自由输入（text），可带「其他补充」。
  *
  * 提交契约（父组件把结果作为 resume 发回后端）：
@@ -21,6 +21,7 @@ import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
  *    （editedArgs 是**整份替换**工具参数，所以必须把原始 questions 一并带上）；
  *  - 拒绝 / 跳过：提问走上面的 resolved 通道（把已答的部分 + `skipped` 标记交给模型自行判断）；
  *    授权走 `status:'cancelled'`，核心层会当成「用户拒绝」。
+ *  后端据此重建 ToolUseBlock 放进 ConfirmResult，核心层从挂起处继续。
  */
 const props = defineProps({
   interrupt: { type: Object, required: true },
@@ -33,12 +34,27 @@ const props = defineProps({
 
 const emit = defineEmits(['submit'])
 
-const meta = computed(() => props.interrupt?.metadata || {})
-const toolName = computed(() => String(meta.value.toolName || '工具'))
-const toolInput = computed(() => {
-  const v = meta.value.toolInput
-  return v && typeof v === 'object' ? v : {}
-})
+/** 原生事件里一条中断对应一个 ToolUseBlock：名字与参数都从它身上取 */
+const toolCall = computed(() => props.interrupt?.toolCalls?.[0] || {})
+const toolName = computed(() => String(toolCall.value.name || '工具'))
+
+/** input 通常是 map；兼容模型只给了 content（JSON 字符串）的情况 */
+function parseToolInput(call) {
+  const v = call?.input
+  if (v && typeof v === 'object' && !Array.isArray(v)) return v
+  const raw = typeof v === 'string' ? v : call?.content
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed
+    } catch {
+      /* 不是合法 JSON 就当没有参数 */
+    }
+  }
+  return {}
+}
+
+const toolInput = computed(() => parseToolInput(toolCall.value))
 
 /** 单选 / 多选以外的自由输入 */
 const CUSTOM_KEY = '__custom__'

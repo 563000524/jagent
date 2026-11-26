@@ -1,7 +1,7 @@
 import com.fastagent.AppPaths;
 import com.fastagent.UserPaths;
-import com.fastagent.config.ConfigService;
-import com.fastagent.model.ModelsService;
+import com.fastagent.service.config.ConfigService;
+import com.fastagent.service.model.ModelsService;
 
 import java.nio.file.Files;
 import java.nio.file.Path;

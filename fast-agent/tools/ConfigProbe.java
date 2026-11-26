@@ -180,9 +180,8 @@ public class ConfigProbe {
                 "status=" + rel.status + " body=" + brief(rel.body));
 
         // ---------- 没配模型时必须给出可读提示 ----------
-        Res noModel = post("/api/agui/run",
-                "{\"threadId\":\"\",\"runId\":\"probe\",\"text\":\"hi\","
-                        + "\"forwardedProps\":{\"workspaceId\":\"" + wsId + "\"}}", token);
+        Res noModel = post("/api/agent/run",
+                "{\"threadId\":\"\",\"text\":\"hi\",\"workspaceId\":\"" + wsId + "\"}", token);
         expect("未配置模型时对话被拒 → 400 且提示模型",
                 noModel.status == 400 && noModel.body.contains("模型"),
                 "status=" + noModel.status + " body=" + brief(noModel.body));

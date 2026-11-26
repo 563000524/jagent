@@ -28,7 +28,7 @@
     <!-- jpackage 的工作目录：主 jar 与全部依赖都放这里 -->
     <dist.dir>${project.build.directory}/app/lib</dist.dir>
     <!-- AgentScope Java（要求 JDK 17+，本工程用 21） -->
-    <agentscope.version>2.0.3</agentscope.version>
+    <agentscope.version>2.0.4</agentscope.version>
   </properties>
 
   <dependencies>
@@ -36,6 +36,13 @@
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-web</artifactId>
+    </dependency>
+
+    <!-- 登录会话：Sa-Token 负责令牌签发、活跃续期与登出；账号仍写死在 AuthService -->
+    <dependency>
+      <groupId>cn.dev33</groupId>
+      <artifactId>sa-token-spring-boot3-starter</artifactId>
+      <version>1.44.0</version>
     </dependency>
 
     <!-- YAML 读写（配置落 ~/.fast-agent/config.yaml） -->
@@ -85,7 +92,7 @@
     </dependency>
 
     <!-- AgentScope Java：HarnessAgent 把「工作区 + 会话持久化 + 长期记忆 + 子 agent」打包成一个 builder。
-         它传递依赖 agentscope-core，无需单独声明。版本 2.0.3 是当前最新稳定版（本地仓库已缓存）。 -->
+         它传递依赖 agentscope-core，无需单独声明。版本 2.0.4 为当前文档对应版本。 -->
     <dependency>
       <groupId>io.agentscope</groupId>
       <artifactId>agentscope-harness</artifactId>
@@ -97,17 +104,6 @@
       <artifactId>agentscope-extensions-model-openai</artifactId>
       <version>${agentscope.version}</version>
     </dependency>
-    <!-- AG-UI 协议适配：把 HarnessAgent 的 AgentEvent 流转成 AG-UI 标准事件（规范化的前后端交互协议）。
-         只引协议适配器，不引 agentscope-agui-spring-boot-starter —— 后者会自动注册 /agui 端点并按
-         agentId 解析 agent，与本工程「按 workspaceId + modelId 动态构建 agent（AgentService.agentFor）」、
-         「请求要先过 AuthInterceptor 拿 userId 并校验工作空间归属」的模型对不上。这里在自有 Controller
-         里组装 adapter + encoder，从而完整复用 ChatService 的会话准备、状态快照与停止生成。 -->
-    <dependency>
-      <groupId>io.agentscope</groupId>
-      <artifactId>agentscope-extensions-agui</artifactId>
-      <version>${agentscope.version}</version>
-    </dependency>
-
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-test</artifactId>

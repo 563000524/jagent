@@ -10,7 +10,7 @@
 ![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.3.6-brightgreen)
 ![Vue](https://img.shields.io/badge/Vue-3.5-42b883)
 ![JavaFX](https://img.shields.io/badge/JavaFX-21.0.5-blueviolet)
-![AgentScope](https://img.shields.io/badge/AgentScope%20Java-2.0.3-blue)
+![AgentScope](https://img.shields.io/badge/AgentScope%20Java-2.0.4-blue)
 ![Platform](https://img.shields.io/badge/platform-Windows-lightgrey)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue)
 
@@ -39,15 +39,18 @@
 | --- | --- | --- |
 | 应用外壳 | JavaFX 21.0.5 | 提供原生窗口与 WebView 控件 |
 | 界面 | Vue 3.5 + Vite 6 | 构建产物编译进后端 jar 的 `static/` 目录，随应用一并分发 |
-| 智能体框架 | AgentScope Java 2.0.3 | 基于 `agentscope-harness`，提供工作空间、会话持久化、长期记忆与上下文压缩 |
-| 服务端 | Spring Boot 3.3.6 / Java 21 | 内嵌 Tomcat，端口随机分配，仅监听 `127.0.0.1` |
-| 通信协议 | REST + SSE | 对话走 AG-UI 标准事件流（`POST /api/agui/run`）；前端可在浏览器中独立调试 |
+| 智能体框架 | AgentScope Java 2.0.4 | 基于 `agentscope-harness`，提供工作空间、会话持久化、长期记忆与上下文压缩 |
+| 服务端 | Spring Boot 3.3.6 / Java 21 | 内嵌 Tomcat，仅监听 `127.0.0.1`；桌面入口随机端口，无窗口入口固定 18080 |
+| 通信协议 | REST + SSE | 对话直接推送 AgentScope 原生事件（`POST /api/agent/run`）；前端可在浏览器中独立调试 |
 | 分发打包 | jpackage（JDK 21 内置） | 以 `app-image` 形式产出自带 JRE 的绿色目录 |
 
 ## 系统架构
 
 应用为单进程双线程组结构：JavaFX 持有 UI 线程并渲染窗口，Spring Boot 在内嵌 Tomcat 上提供接口服务，
 窗口内容区通过 WebView 控件呈现 Vue 页面。
+
+开发调试时后端有两个入口：`com.fastagent.Launcher` 开 JavaFX 窗口（端口随机），
+`com.fastagent.HeadlessLauncher` 只起后端不开窗口（默认 18080，配合 `npm run dev` 的代理）。
 
 ```
 ┌───────────────────────── FastAgent.exe（单进程） ─────────────────────────┐
@@ -80,14 +83,14 @@
 015-fast-agent/
 ├── fast-agent/                  后端工程（Spring Boot + JavaFX 外壳）
 │   ├── src/main/java/com/fastagent/
-│   │   ├── auth/                登录与令牌管理
-│   │   ├── workspace/           工作空间登记与会话索引
-│   │   ├── agent/               AgentScope 装配（HarnessAgent 构建、提示词）
-│   │   ├── service/             对话编排、AG-UI 事件流、运行统计
-│   │   ├── model/ config/       模型配置与系统提示词
-│   │   ├── artifact/            交付物与文件引用
-│   │   ├── web/                 REST 控制器
-│   │   └── ui/                  JavaFX 窗口、目录选择、原生保存框
+│   │   ├── Launcher.java        桌面入口（JavaFX 窗口）
+│   │   ├── HeadlessLauncher.java 无窗口入口（VSCode 启前端时用）
+│   │   ├── entity/              数据对象，按 agent/artifact/chat/config/model/workspace 分域
+│   │   ├── service/             业务服务，按 agent/artifact/auth/chat/config/model/workspace 分域
+│   │   ├── config/              配置与拦截器（auth/ 子包放鉴权装配）
+│   │   ├── controller/          REST 接口，按领域分包；各域下 req/ resp/ 放请求与响应对象
+│   │   ├── tool/agent/          自定义 AgentScope 工具
+│   │   └── ui/ util/            JavaFX 窗口与通用工具
 │   ├── src/main/resources/      application.yml 与前端构建产物 static/
 │   ├── tools/                   无窗口冒烟探针（不参与 Maven 构建）
 │   └── dist/                    jpackage 产物（打包后生成）

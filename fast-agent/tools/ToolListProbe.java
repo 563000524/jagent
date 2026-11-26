@@ -1,5 +1,5 @@
-import com.fastagent.agent.AssetService;
-import com.fastagent.agent.AgentService;
+import com.fastagent.service.agent.AssetService;
+import com.fastagent.service.agent.AgentService;
 import io.agentscope.core.model.Model;
 import io.agentscope.core.state.JsonFileAgentStateStore;
 import io.agentscope.core.tool.Toolkit;

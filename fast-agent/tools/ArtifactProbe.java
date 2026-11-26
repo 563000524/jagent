@@ -1,10 +1,10 @@
 import com.fastagent.UserPaths;
-import com.fastagent.artifact.ArtifactMeta;
-import com.fastagent.artifact.ArtifactService;
-import com.fastagent.artifact.FileRef;
-import com.fastagent.artifact.FileRefStore;
-import com.fastagent.web.ArtifactView;
-import com.fastagent.web.FileController;
+import com.fastagent.entity.artifact.ArtifactMeta;
+import com.fastagent.service.artifact.ArtifactService;
+import com.fastagent.entity.artifact.FileRef;
+import com.fastagent.service.artifact.FileRefStore;
+import com.fastagent.controller.file.resp.ArtifactView;
+import com.fastagent.controller.file.FileController;
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.message.ToolResultBlock;
 import io.agentscope.core.message.ToolUseBlock;
@@ -292,7 +292,7 @@ public class ArtifactProbe {
     /** 与 AgentService 同样的注册方式：空 Toolkit + 我们自己的交付工具 */
     private static io.agentscope.core.tool.Toolkit toolkitWith(FileRefStore refs, ArtifactService artifacts) {
         io.agentscope.core.tool.Toolkit t = new io.agentscope.core.tool.Toolkit();
-        t.registerTool(new com.fastagent.artifact.ArtifactTool(artifacts));
+        t.registerTool(new com.fastagent.tool.agent.ArtifactTool(artifacts));
         return t;
     }
 

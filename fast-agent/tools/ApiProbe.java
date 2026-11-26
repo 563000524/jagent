@@ -118,11 +118,10 @@ public class ApiProbe {
         expect("无效 token 被拒 → 401", noauth.status == 401, "status=" + noauth.status);
 
         // 14) 空消息发对话应返回 400 + 可读原因（而非空流）
-        //     走 AG-UI 入口（唯一的对话通道）：校验在订阅前同步完成，响应还没提交就抛 400
+        //     走 AgentScope 原生事件入口（唯一的对话通道）：校验在订阅前同步完成，响应还没提交就抛 400
         if (sid != null) {
-            Res chat = post(base + "/api/agui/run",
-                    "{\"threadId\":\"" + sid + "\",\"runId\":\"probe\",\"text\":\"\","
-                            + "\"forwardedProps\":{\"workspaceId\":\"" + wsId + "\"}}", token);
+            Res chat = post(base + "/api/agent/run",
+                    "{\"threadId\":\"" + sid + "\",\"text\":\"\",\"workspaceId\":\"" + wsId + "\"}", token);
             expect("空消息 → 400 + message", chat.status == 400 && chat.body.contains("message"),
                     "status=" + chat.status + " body=" + brief(chat.body));
         }

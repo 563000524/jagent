@@ -1,4 +1,4 @@
-import com.fastagent.agent.FileAccess;
+import com.fastagent.entity.agent.FileAccess;
 
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.harness.agent.filesystem.AbstractFilesystem;
