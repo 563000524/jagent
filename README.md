@@ -27,8 +27,8 @@
 | 工具调用 | 内置文件读写、命令执行、脚本、记忆、子智能体等工具，支持逐项启停 |
 | 技能扩展 | 以 `SKILL.md` 定义可插拔能力包，由模型依据 `description` 判断是否加载 |
 | MCP 集成 | 支持配置 MCP 服务器，接入外部系统能力 |
-| 分组 | **新建分组 = 选一个项目目录**，agent 在该目录里干活，首次会话时建 `<项目>/.jagent/` 存分组记忆；会话索引与事件流在 `~/.jagent/<userId>/group/<groupId>/`，产出文件在 `~/.jagent/<userId>/downloads/<threadId>/` |
-| 分层记忆 | 上下文 = 分组记忆 + 全局记忆 + 上 N 轮对话 + 当前问题；记忆文件改动后下一轮自动重建 agent 生效 |
+| 分组 | **新建分组 = 选一个项目目录**，agent 在该目录里干活，不往其中写内部文件；会话索引与事件流在 `~/.jagent/<userId>/group/<groupId>/`，产出文件在 `~/.jagent/<userId>/downloads/<threadId>/`，记忆与状态在 `~/.jagent/.agentscope/<userId>/` |
+| 记忆 | 上下文 = 长期记忆（`MEMORY.md`，框架每轮现读注入）+ 上 N 轮对话 + 当前问题；记忆改动下一轮即生效 |
 | 模型无关 | 遵循 OpenAI 兼容协议，可对接 DeepSeek、硅基流动、OpenAI 及本地 Ollama 等服务 |
 | 文件管理 | 每轮生成/改动过的文件以 `CUSTOM(file)` 事件写进该轮记录，界面直接显示在回答下方；支持预览与右键另存为 |
 | 多用户隔离 | 模型配置、密钥、记忆与技能按登录用户分目录存储 |
@@ -170,32 +170,32 @@ jpackage --type app-image --name FastAgent `
 
 ### 用户数据目录
 
-模型配置与密钥按登录用户隔离存储，目录于用户登录成功时创建；记忆、技能、工具配置由 AgentScope 放在每个用户自己的数据空间 `~/.jagent/<userId>/workspace/` 内自动管理。
+模型配置与密钥按登录用户隔离存储，目录于用户登录成功时创建；记忆、技能、工具配置由 AgentScope 放在 `~/.jagent/.agentscope/<userId>/` 内自动管理。
 
 ```
 ~/.jagent/
-├── <userId>/
+├── <userId>/                       应用自己的数据（按用户）
 │   ├── models.json      模型配置（含 API Key）
 │   ├── config.yaml      系统提示词 / 温度 / 上下文条数 / 深度思考 / 默认模型
-│   ├── MEMORY.md        全局记忆（所有分组共用，注入每轮系统提示词）
 │   ├── group.json       分组登记表（每条的 projectPath 指向用户选的项目目录）
 │   ├── group/<groupId>/
 │   │   ├── sessions.json              该分组的会话索引
-│   │   └── <sessionId>/<threadId>     一次提问的事件流（JSONL + .done）
+│   │   └── <sessionId>/               一次会话：flow.txt（对话流水）+ 各 threadId 事件流
 │   ├── downloads/<threadId>/          agent 产出的文件（一次提问一个目录）
 │   ├── projects/<groupId>/            没绑项目目录的分组的回落项目目录
 │   └── logs/yyyyMMdd/   按用户、按天归档的日志 fast-agent.log
-
-<项目目录>/                 ← 新建分组时由用户选择
-└── .jagent/               agent 的数据空间（第一次会话时创建）
-    ├── MEMORY.md          分组记忆（只对这个项目生效）
+│
+└── .agentscope/                     AgentScope 数据空间（与 <userId>/ 同级）
     └── <userId>/
-        ├── MEMORY.md      AgentScope 自动维护的长期记忆
+        ├── MEMORY.md      长期记忆（所有分组共用，中间件每轮现读注入）
         ├── memory/<日期>.md
         ├── tools.json
         ├── skills/<名称>/SKILL.md
-        └── agents/…       会话日志（transcript）
+        ├── .state/        AgentState（会话历史）
+        └── agents/…       transcript
 ```
+
+用户选的项目目录里**不写任何内部文件**（`.jagent/` 已废弃，见下）。
 
 数据根固定为当前用户主目录下的 `.jagent`，不随程序目录变更或版本升级迁移，界面也只展示这一处
 路径（可打开）。用户标识在落盘前按白名单（`A-Za-z0-9_.-`）净化。
@@ -203,14 +203,12 @@ jpackage --type app-image --name FastAgent `
 ### 分组 = 一个项目目录
 
 新建分组时选一个目录（界面弹系统「选择文件夹」），这个目录就是 agent 干活的地方：它的 cwd、
-可写的项目根都指向这里。**第一次会话**时才在该目录下建 `.jagent/`，里面放分组记忆与 AgentScope
-状态 —— 记忆跟着项目走，把项目拷到另一台机器上记忆还在。
+可写的项目根都指向这里。记忆、状态、技能全部由 AgentScope 管在 `~/.jagent/.agentscope/<userId>/`，
+应用自己的数据（会话索引、每轮事件流）落 `~/.jagent/<userId>/group/<groupId>/` ——
+**都不往用户项目里塞文件**，用户打开工程只会看到自己的东西。
 
-应用自己的数据（会话索引、每轮事件流）仍落 `~/.jagent/<userId>/group/<groupId>/`，
-不往用户项目里塞内部文件。
-
-同一个目录不能同时被两个分组绑定（否则两组的 `.jagent/` 是同一份）；默认分组没有项目目录，
-回落到 `~/.jagent/<userId>/projects/default/`。
+同一个目录不能同时被两个分组绑定；默认分组没有项目目录，回落到
+`~/.jagent/<userId>/projects/default/`。
 
 删除分组默认仅移除登记；`purge=true` 时删该分组的 `group/<groupId>/` 与内置项目目录，
 **用户自己选的项目目录一律不动**。
@@ -220,15 +218,15 @@ jpackage --type app-image --name FastAgent `
 | 概念 | 说明 |
 | --- | --- |
 | 分组（group） | **一个分组 = 一个项目目录**：新建时选目录，agent 在该目录里干活；后端一条 group 登记（含 `projectPath`），未指定时落 `default` |
-| 数据空间 | AgentScope 概念：`<项目目录>/.jagent/`，存放分组记忆、状态与会话日志；界面上不直接暴露这个词 |
+| 数据空间 | AgentScope 概念：`~/.jagent/.agentscope/<userId>/`，存放记忆、状态与技能；界面上不直接暴露这个词 |
 | 会话 | 分组内的一次对话，以 `sessionId` 隔离，正文由 AgentScope 持久化 |
 | 模型配置 | 预设模型来自 `application.yml`（只读），自定义模型写 `models.json`，密钥仅存本地 |
-| 上下文 | 每轮送给模型的是四段：**分组记忆** + **全局记忆**（两份 `MEMORY.md`，构建期拼进系统提示词）+ **上 N 轮对话**（N = 配置里的上下文条数）+ **当前问题** |
-| 技能 | 数据空间 `skills/<名称>/SKILL.md` 与 `<userId>/skills/`，框架自动发现，无需应用注册 |
+| 上下文 | 每轮送给模型的是三段：**长期记忆**（`MEMORY.md`，框架每轮现读注入）+ **上 N 轮对话**（N = 配置里的上下文条数）+ **当前问题** |
+| 技能 | 数据空间 `skills/<名称>/SKILL.md`，框架自动发现，无需应用注册 |
 | 工具 | 工作空间 `tools.json`（白名单 + MCP），AgentScope 构建期自动读取 |
 | 交付物 | 智能体产出文件单独落盘并生成卡片，支持预览、另存为与系统打开 |
 
-界面右上「⋯ → 分组记录」可查看分组记忆、全局记忆与每日记录；配置中心只保留模型与通用设置。前端基于 Element Plus。
+界面右上「⋯ → 分组记录」可查看长期记忆、AGENTS.md 与每日记录（全部只读，由 AgentScope 维护）；配置中心只保留模型与通用设置。前端基于 Element Plus。
 
 ## 安全与隐私
 

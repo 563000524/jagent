@@ -106,9 +106,6 @@ public class ChatService {
         // 登记「本轮属于哪个分组、哪个 threadId」：交付文件时只有 (userId, sessionId)，靠这条查回来
         artifacts.beginRun(userId, groupId, realId, threadId);
 
-        // 记忆（全局 + 分组）是构建期拼进系统提示词的：先看它有没有改过，
-        // 改过就把旧实例丢掉，下面 agentFor 会带着新记忆重建
-        agents.refreshIfMemoryChanged(userId, groupId);
         HarnessAgent agent = agents.agentFor(userId, groupId, p.modelId());
         // 存量会话落盘的旧授权规则要现场迁移成「全放行」（落盘状态优先于构建配置）
         agents.ensurePermissionContext(agent, userId, realId);

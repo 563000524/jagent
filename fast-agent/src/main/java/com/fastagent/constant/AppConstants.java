@@ -24,14 +24,12 @@ public final class AppConstants {
     public static final String DOWNLOADS_DIR = "downloads";
     /** 没有绑定项目目录的默认分组，回落到 {@code ~/.jagent/<userId>/projects/default/} */
     public static final String PROJECTS_DIR = "projects";
-    /** 分组绑定的项目目录里的数据目录名：{@code <项目>/.jagent/}（只放分组记忆） */
-    public static final String PROJECT_AGENT_DIR = ".jagent";
     /**
      * AgentScope 自己的工作空间根：{@code ~/.jagent/.agentscope/}，与各 {@code <userId>/} 目录同级。
      *
      * <p>框架会在其下按 userId 再分一层（{@code .agentscope/<userId>/}），所以多用户共用同一个根、
-     * 互不可见。技能、工具白名单、AgentState、transcript、每日记忆都由框架在这里维护，
-     * 跟用户的项目目录无关，不该混进分组的数据空间 {@code <项目>/.jagent/}。
+     * 互不可见。技能、工具白名单、AgentState、transcript、记忆都由框架在这里维护，
+     * 跟用户的项目目录无关，绝不往用户项目里写。
      *
      * <p>名字带点、且与框架默认根同名（{@code ~/.agentscope}），一眼能看出「这块归框架管，
      * 别手改」；我们只是把它收进数据根下，避免散到用户家目录。

@@ -123,9 +123,8 @@ public final class UserPaths {
      * AgentScope 维护的<b>长期记忆</b>：{@code ~/.jagent/.agentscope/<userId>/MEMORY.md}。
      *
      * <p>这份文件归框架管：{@code WorkspaceContextMiddleware} 每次拼系统提示词时读它注入，
-     * 模型可以用 {@code memory_save} 写它、{@code MemoryFlushManager} 也会自动追加。
-     * 所以我们<b>不再自己造一份</b>全局记忆 —— 只有「分组记忆」
-     * {@code <项目>/.jagent/MEMORY.md} 在框架视野之外，才由我们手工拼进提示词。
+     * 模型可以用 {@code memory_save} 写它、{@code MemoryFlushManager} 也会自动追加；
+     * 这是全应用唯一一份长期记忆，我们既不另外造一份、也不手工拼进提示词。
      */
     public Path agentMemoryFile() {
         return workspaceDir().resolve(AppConstants.MEMORY_MD);
@@ -151,8 +150,7 @@ public final class UserPaths {
      *
      * <p>技能、工具白名单（{@code tools.json}）、MEMORY.md、AgentState（{@code .state/}）、
      * transcript（{@code agents/}）、每日记忆（{@code memory/}）都由框架在这里维护。
-     * 它跟用户的项目目录无关，所以不放 {@code <项目>/.jagent/}——
-     * 那里只留分组记忆（{@code MEMORY.md}），用户打开工程不会看到一堆框架文件。
+     * 它跟用户的项目目录无关，全部收在数据根下，用户打开工程看不到任何框架文件。
      */
     public Path workspaceDir() {
         return workspaceRoot().resolve(userId);

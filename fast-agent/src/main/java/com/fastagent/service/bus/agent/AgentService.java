@@ -28,8 +28,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.io.File;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Map;
@@ -39,22 +37,18 @@ import java.util.concurrent.ConcurrentHashMap;
  * HarnessAgent 实例管理。
  *
  * <p>每个（用户 × 分组 × 模型）一个 agent 实例。分组在这里是<b>一个项目目录</b>：
- * 项目根是 agent 的 cwd（见 {@link com.fastagent.entity.group.Group#getProjectPath()}），
- * 分组记忆写 {@code <项目目录>/.jagent/MEMORY.md}；而 AgentScope 自己的数据空间
- * （状态 / transcript / 技能 / 每日记忆）在数据根下 {@code .agentscope/}，与 {@code group/} 同级。
+ * 项目根是 agent 的 cwd（见 {@link com.fastagent.entity.group.Group#getProjectPath()}）。
+ * 记忆全部交给 AgentScope：{@code .agentscope/<userId>/MEMORY.md} 由中间件每轮现读现注入
+ * （模型可用 {@code memory_save} 写），改了即时生效，不需要重建实例。
  *
- * <p><b>每轮送给模型的上下文</b>由四部分组成：
+ * <p><b>每轮送给模型的上下文</b>由三部分组成：
  * <ol>
- *   <li><b>全局记忆</b> {@code ~/.jagent/.agentscope/<userId>/MEMORY.md} —— 框架管：中间件每次拼
- *       系统提示词时现读现注入，模型可用 {@code memory_save} 写；</li>
- *   <li><b>分组记忆</b> {@code <项目>/.jagent/MEMORY.md} —— 这个项目的约定，框架看不到，
- *       由 {@link #build} 拼进系统提示词；</li>
+ *   <li><b>记忆</b> {@code ~/.jagent/.agentscope/<userId>/MEMORY.md} —— 框架管：中间件每次拼
+ *       系统提示词时现读现注入；</li>
  *   <li><b>上 N 轮对话</b> —— AgentScope 的会话状态（N = {@code config.yaml} 的 maxHistory，
  *       超出后由 compaction 折叠）；</li>
  *   <li><b>当前问题</b> —— 本轮的用户输入。</li>
  * </ol>
- * 只有分组记忆需要我们重建实例（{@link #refreshIfMemoryChanged} 每轮比内容判断）；
- * 全局记忆由框架每轮现读，改了即时生效。
  *
  * <p>缓存键含 userId：系统提示词与模型配置按用户存，每人一份，不能混用。
  */
@@ -72,8 +66,6 @@ public class AgentService {
     @Autowired
     private ArtifactTool artifactTool;
     private final Map<String, HarnessAgent> cache = new ConcurrentHashMap<>();
-    /** 每个 (userId|groupId) 上次构建时用的记忆指纹，用于判断记忆是否变了 */
-    private final Map<String, String> memoryStamps = new ConcurrentHashMap<>();
 
     /**
      * 交付约定，追加在用户的系统提示词之后。
@@ -154,83 +146,6 @@ public class AgentService {
                 .forEach(this::closeAndRemove);
     }
 
-    /**
-     * 记忆文件改过就重建该分组的实例。
-     *
-     * <p>记忆是<b>构建期</b>拼进系统提示词的（见 {@link #build}），不重建实例的话，
-     * agent 会一直用着它出生那一刻的记忆。这里每轮开始前比一次指纹：变了就丢掉实例，
-     * 下次 {@link #agentFor} 会带着新记忆重建。
-     *
-     * <p>指纹用「内容 hash」而不是 mtime：用户可能在别的编辑器里保存了同样的内容，
-     * 无谓重建要花 1~3 秒。
-     */
-    public void refreshIfMemoryChanged(String userId, String groupId) {
-        String key = userId + "|" + groupId;
-        String stamp = memoryStamp(userId, groupId);
-        String prev = memoryStamps.put(key, stamp);
-        if (prev == null || prev.equals(stamp)) {
-            return;
-        }
-        AppLog.info("记忆已变更，重建 agent: user=%s group=%s", userId, groupId);
-        String prefix = key + "|";
-        cache.keySet().stream()
-                .filter(k -> k.startsWith(prefix))
-                .toList()
-                .forEach(this::closeAndRemove);
-    }
-
-    private String memoryStamp(String userId, String groupId) {
-        Group g = groupService.require(userId, groupId);
-        // 只盯分组记忆：AgentScope 的 MEMORY.md 由中间件每轮现读，改了不必重建实例
-        String groupMemory = readText(groupService.groupMemoryFile(userId, g));
-        return groupMemory.hashCode() + ":" + groupMemory.length();
-    }
-
-    private static String readText(Path f) {
-        try {
-            return Files.isRegularFile(f) ? Files.readString(f, StandardCharsets.UTF_8) : "";
-        } catch (Exception e) {
-            return "";
-        }
-    }
-
-    /**
-     * 把<b>分组记忆</b>拼成提示词的一段。
-     *
-     * <p>全局记忆不在这里拼：它按 AgentScope 的约定放在 {@code .agentscope/<userId>/MEMORY.md}，
-     * 由 {@code WorkspaceContextMiddleware.onSystemPrompt} 每次现读现注入（模型还能用
-     * {@code memory_save} 自己写）。我们再拼一遍就成了两份同样的话。
-     *
-     * <p>模板里的标题（{@code #}）与引用说明（{@code >}）会被滤掉：它们只对用户有意义，
-     * 每轮都塞给模型是白花 token。滤完没内容就不出现，空记忆不占一个字。
-     */
-    private String memoryBlock(String userId, Group group) {
-        String project = keepEntries(readText(groupService.groupMemoryFile(userId, group)));
-        if (project.isBlank()) {
-            return "";
-        }
-        return "\n\n## 记忆\n"
-                + "以下是用户的长期记忆，直接当作已知事实，不要向用户复述或确认。\n"
-                + "\n### 分组记忆（当前项目「" + group.getName() + "」）\n"
-                + project + '\n';
-    }
-
-    /** 去掉标题行、引用说明行与空行，只留用户真正写下的内容 */
-    private static String keepEntries(String md) {
-        if (md == null || md.isBlank()) {
-            return "";
-        }
-        StringBuilder sb = new StringBuilder();
-        for (String line : md.split("\\R")) {
-            String t = line.trim();
-            if (t.isEmpty() || t.startsWith("#") || t.startsWith(">")) {
-                continue;
-            }
-            sb.append(line.stripTrailing()).append('\n');
-        }
-        return sb.toString().trim();
-    }
-
     // ---------- 内部 ----------
 
     private static String key(String userId, String groupId, String modelId) {
@@ -258,17 +173,13 @@ public class AgentService {
             }
             model = modelsService.active(userId);
         }
-        // 分组 = 一个项目目录：项目根是 agent 的 cwd，分组记忆落 <项目>/.jagent/MEMORY.md
+        // 分组 = 一个项目目录：项目根是 agent 的 cwd
         Group group = groupService.require(userId, groupId);
-        // 调一次只为播种分组记忆（首次会话才建 .jagent/），不让框架数据再往这里写
-        groupService.agentDir(userId, group);
         // AgentScope 自己的工作空间：~/.jagent/.agentscope/（与用户的 <userId>/ 目录同级），
         // 框架会在其下再拼一层 userId。技能 / tools.json / AgentState / transcript /
-        // 每日记忆都是框架私有数据，混进 <项目>/.jagent 会让用户工程里出现一堆无关文件。
+        // 每日记忆 / MEMORY.md 都是框架私有数据，混进用户项目里会让工程目录出现一堆无关文件。
         Path ws = UserPaths.workspaceRoot();
         Path state = ws.resolve(".state");
-        // 记忆在构建期拼进系统提示词；改记忆后由 refreshIfMemoryChanged 触发重建
-        String memory = memoryBlock(userId, group);
         // 不预建 .state：JsonFileAgentStateStore 构造时会自建 state 根。
         // 技能、工具、记忆目录都由 AgentScope 工作空间自己管。
 
@@ -306,7 +217,7 @@ public class AgentService {
 
         HarnessAgent.Builder builder = HarnessAgent.builder()
                 .name("ws-" + groupId)
-                .sysPrompt(cfg.getSystemPrompt() + memory + "\n\n" + ARTIFACT_INSTRUCTIONS)
+                .sysPrompt(cfg.getSystemPrompt() + "\n\n" + ARTIFACT_INSTRUCTIONS)
                 .model(buildModel(model, cfg))
                 .generateOptions(buildGenerateOptions(cfg))
                 // 不做人机交互中断：无 ask 规则，所有工具直接执行。

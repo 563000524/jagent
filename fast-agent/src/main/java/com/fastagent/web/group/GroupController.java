@@ -47,8 +47,6 @@ public class GroupController {
 
     /**
      * 创建分组：绑定用户选中的项目目录。
-     *
-     * <p>{@code .jagent/} 不在这里建 —— 第一次真正会话时才建（见 {@code GroupService.agentDir}）。
      */
     @PostMapping
     public GroupView create(@RequestBody CreateGroupReq body, HttpServletRequest req) {
@@ -100,21 +98,19 @@ public class GroupController {
     }
 
     /**
-     * 分组级记录：分组记忆、全局记忆、每日事实。
+     * 分组级记录：记忆与每日事实（全部由 AgentScope 维护，这里只读展示）。
      *
-     * <p>三者作用域不同，界面要分开显示：
      * <ul>
-     *   <li>{@code memory} —— <b>分组记忆</b> {@code <项目>/.jagent/MEMORY.md}，只对这个项目生效；</li>
-     *   <li>{@code globalMemory} —— <b>全局记忆</b> {@code ~/.jagent/.agentscope/<userId>/MEMORY.md}，
-     *       由 AgentScope 维护（中间件注入、模型可写），所有分组共用；</li>
-     *   <li>{@code daily} —— AgentScope 自己按天写的记录（框架维护，只读展示）。</li>
+     *   <li>{@code globalMemory} —— {@code ~/.jagent/.agentscope/<userId>/MEMORY.md}，
+     *       中间件每轮现读注入，模型可用 {@code memory_save} 写；</li>
+     *   <li>{@code agents} —— 项目约定 {@code AGENTS.md}；</li>
+     *   <li>{@code daily} —— AgentScope 按天写的记录。</li>
      * </ul>
      */
     @PostMapping("/{id}/records")
     public Map<String, Object> records(@PathVariable String id, HttpServletRequest req) {
         String userId = AuthSupport.requireUserId(req);
         Group g = groups.require(userId, id); // 校验分组归属
-        Path agent = groups.agentDir(userId, g);
         Path project = groups.projectDir(userId, g);
         // AgentScope 的工作空间与 <userId>/ 同级（~/.jagent/.agentscope/<userId>/）：
         // AGENTS.md 与每日记忆都在那儿
@@ -122,8 +118,6 @@ public class GroupController {
 
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("project", project.toString());
-        m.put("root", agent.toString());
-        m.put("memory", readIfExists(agent.resolve(AppConstants.MEMORY_MD)));
         m.put("globalMemory", readIfExists(UserPaths.of(userId).agentMemoryFile()));
         String agents = readIfExists(ws.resolve(AppConstants.AGENTS_MD));
         m.put("agents", agents.isEmpty()

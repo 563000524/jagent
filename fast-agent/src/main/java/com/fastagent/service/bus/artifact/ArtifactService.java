@@ -337,15 +337,14 @@ public class ArtifactService implements ArtifactDeliveryTarget {
      * <p>绝对路径直接用，<b>不限制在数据根之内</b>：agent 改动的是用户自己的项目文件，
      * 可能分布在任何目录，甚至不在 {@code ~/.jagent} 下。
      * 相对路径是相对<b>项目目录</b>的（agent 的 cwd 就是那里），再依次试
-     * 「项目目录 / 项目目录下与 userId 同名的子目录 / 项目里的 .jagent」，命中即止。
+     * 「项目目录 / 项目目录下与 userId 同名的子目录」，命中即止。
      *
      * <p>为什么必须存绝对路径：卡片和「另存为」拿到的就是这个字符串，相对路径一旦离开
      * 当时的 cwd 就不成立；而事件流是历史回看的唯一来源，不能依赖读取时的工作目录。
      *
-     * @param project 分组的项目目录（不是 .jagent，也不是 ~/.jagent）
+     * @param project 分组的项目目录
      */
     private static Path resolve(Path project, String userId, String rawPath) {
-        Path agentDir = project.resolve(com.fastagent.constant.AppConstants.PROJECT_AGENT_DIR);
         java.util.List<Path> candidates = new java.util.ArrayList<>();
         Path raw;
         try {
@@ -358,8 +357,6 @@ public class ArtifactService implements ArtifactDeliveryTarget {
         } else {
             candidates.add(project.resolve(raw));
             candidates.add(project.resolve(userId).resolve(raw));
-            candidates.add(agentDir.resolve(userId).resolve(raw));
-            candidates.add(agentDir.resolve(raw));
         }
         // AgentState 落在 AgentScope 工作空间里（~/.jagent/.agentscope/.state/<uid>），不是项目目录
         Path stateDir = UserPaths.workspaceRoot().resolve(".state")

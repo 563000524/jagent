@@ -270,7 +270,7 @@ export const api = {
   deleteGroup: (id, purge = false) => req('POST', `/api/groups/${id}/delete?purge=${purge}`),
   /** 用文件管理器打开该分组的项目目录 */
   openGroupDir: (id) => req('POST', `/api/groups/${id}/open-dir`),
-  /** 分组记录：分组记忆 / 全局记忆 / 每日记录 */
+  /** 分组记录：长期记忆 / AGENTS.md / 每日记录 */
   groupRecords: (id) => req('POST', `/api/groups/${id}/records`),
 
   // 会话（分组下）

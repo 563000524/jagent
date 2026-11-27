@@ -352,7 +352,7 @@ async function pickGroup(gid) {
  * 新建分组：<b>选一个项目目录</b>。
  *
  * <p>分组就是项目目录本身 —— agent 在这个目录里干活，第一次会话时在它下面建
- * {@code .jagent/}（分组记忆与状态都在里面）。名字默认取目录名，所以这里不问名字。
+ * agent 的 cwd 就是它。名字默认取目录名，所以这里不问名字。
  *
  * <p>目录由后端弹系统选择框（WebView 里拿不到可靠的本地路径）；浏览器调试态会报错，
  * 那种情况只能提示用户用桌面端。
@@ -953,7 +953,7 @@ onUnmounted(() => {
       </div>
     </main>
 
-    <!-- 分组记录：分组记忆 / 全局记忆 / 每日记录 -->
+    <!-- 分组记录：长期记忆 / AGENTS.md / 每日记录 -->
     <el-drawer
       v-model="showRecords"
       title="分组记录"
@@ -965,11 +965,8 @@ onUnmounted(() => {
       <div v-else class="records-body">
         <p class="records-path">{{ records.project }}</p>
 
-        <el-divider content-position="left">分组记忆（只对这个项目生效）</el-divider>
-        <pre class="records-pre">{{ records.memory || '（还没有积累分组记忆）' }}</pre>
-
-        <el-divider content-position="left">全局记忆（所有分组共用）</el-divider>
-        <pre class="records-pre">{{ records.globalMemory || '（还没有全局记忆）' }}</pre>
+        <el-divider content-position="left">长期记忆（所有分组共用）</el-divider>
+        <pre class="records-pre">{{ records.globalMemory || '（还没有长期记忆）' }}</pre>
 
         <el-divider content-position="left">项目约定 AGENTS.md</el-divider>
         <pre class="records-pre">{{ records.agents || '（无）' }}</pre>
