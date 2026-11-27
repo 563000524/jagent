@@ -4,7 +4,6 @@ import { api, isLoggedIn, setToken, logFrontend } from './api/bridge'
 import LoginView from './views/LoginView.vue'
 import GroupView from "./views/GroupView.vue"
 import ConfigCenter from './components/ConfigCenter.vue'
-import ConfirmDialog from './components/ConfirmDialog.vue'
 
 /** 当前登录用户；null 表示未登录 */
 const user = ref(null)
@@ -81,13 +80,13 @@ onUnmounted(() => {
     <!-- 未登录：只能看到登录页 -->
     <LoginView v-else-if="!user" @logged="onLogged" />
 
-    <!-- 已登录：单页主界面（左侧分组树 + 右侧对话） -->
-    <GroupView @logout="logout" @config="showConfig = true" />
+    <!-- 已登录：单页主界面（左侧分组树 + 右侧对话）。
+         必须是 v-else —— 没有 v-if 时会跟着 LoginView 一起挂载，
+         那时还没令牌，onMounted 里的模型/分组请求全被 401 打回，
+         登录成功后组件不会重建，界面就一直是「没模型、分组下拉显示 default」。 -->
+    <GroupView v-else @logout="logout" @config="showConfig = true" />
 
     <ConfigCenter v-if="showConfig" @close="showConfig = false" />
-
-    <!-- 全局确认框：替代 window.confirm（WebView 里它恒返回 false） -->
-    <ConfirmDialog />
   </div>
 </template>
 

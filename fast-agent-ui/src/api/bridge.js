@@ -259,20 +259,31 @@ export const api = {
 
   // 分组（group）
   listGroups: () => req('POST', '/api/groups/list'),
-  createGroup: (name, description) =>
-    req('POST', '/api/groups', { name, description }),
-  /** purge=true 时把该分组的数据目录整个删掉 */
+  /**
+   * 新建分组：绑定一个项目目录。
+   * @param {string} projectPath 目录绝对路径（由 pickDirectory 得到）
+   * @param {string} [name] 显示名，留空取目录名
+   */
+  createGroup: (projectPath, name) =>
+    req('POST', '/api/groups', { projectPath, name }),
+  /** purge=true 时把该分组的数据目录整个删掉（不会删用户选的项目目录） */
   deleteGroup: (id, purge = false) => req('POST', `/api/groups/${id}/delete?purge=${purge}`),
-  /** 用文件管理器打开该分组的数据目录 */
+  /** 用文件管理器打开该分组的项目目录 */
   openGroupDir: (id) => req('POST', `/api/groups/${id}/open-dir`),
-  /** 分组记录：MEMORY.md / AGENTS.md / memory/*.md */
+  /** 分组记录：分组记忆 / 全局记忆 / 每日记录 */
   groupRecords: (id) => req('POST', `/api/groups/${id}/records`),
 
   // 会话（分组下）
   listSessions: (gid) => req('POST', `/api/groups/${gid}/sessions/list`),
   createSession: (gid) => req('POST', `/api/groups/${gid}/sessions`),
   deleteSession: (gid, sid) => req('POST', `/api/groups/${gid}/sessions/${sid}/delete`),
-  getMessages: (gid, sid) => req('POST', `/api/groups/${gid}/sessions/${sid}/messages`),
+  /**
+   * 会话历史的一页（从最新往旧）：
+   * `{ messages, hasMore, count, before }`。
+   * @param {{before?: string, limit?: number}} [body] 不给 before = 最新 limit 轮
+   */
+  getMessages: (gid, sid, body) =>
+    req('POST', `/api/groups/${gid}/sessions/${sid}/messages`, body || {}),
   /** 记录该会话使用的模型，下次进入即恢复；传空表示回到默认模型 */
   setSessionModel: (gid, sid, modelId) =>
     req('POST', `/api/groups/${gid}/sessions/${sid}/model`, { modelId: modelId || '' }),

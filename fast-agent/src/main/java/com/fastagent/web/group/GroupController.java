@@ -7,7 +7,6 @@ import com.fastagent.web.group.resp.GroupView;
 import com.fastagent.util.AppLog;
 import com.fastagent.util.UserPaths;
 import com.fastagent.util.AuthSupport;
-import com.fastagent.util.ApiException;
 import com.fastagent.util.Opener;
 import com.fastagent.entity.group.Group;
 import com.fastagent.service.biz.group.GroupService;
@@ -47,13 +46,14 @@ public class GroupController {
     }
 
     /**
-     * 创建分组：数据目录按固定规则生成 {@code ~/.jagent/<userId>/group/<id>/}，
-     * 不存在则自动创建。
+     * 创建分组：绑定用户选中的项目目录。
+     *
+     * <p>{@code .jagent/} 不在这里建 —— 第一次真正会话时才建（见 {@code GroupService.agentDir}）。
      */
     @PostMapping
     public GroupView create(@RequestBody CreateGroupReq body, HttpServletRequest req) {
         String userId = AuthSupport.requireUserId(req);
-        Group g = groups.create(userId, body.name(), body.description());
+        Group g = groups.create(userId, body.projectPath(), body.name());
         return GroupView.of(g);
     }
 
@@ -76,44 +76,60 @@ public class GroupController {
     }
 
     /**
-     * 打开某分组的数据目录（{@code ~/.jagent/<userId>/group/<id>/}）供用户查看。
+     * 打开分组的<b>项目目录</b>（agent 干活的那个目录）供用户查看。
      *
-     * <p>路径由后端按 userId + id 算出，界面不传路径。
+     * <p>路径由后端按 id 解析，界面不传路径。目录不存在时建出来而不是报错：
+     * 用户点「打开目录」的期望就是看到那个位置。分组 id 已经失效（例如还挂着刚删掉的分组）
+     * 时回落到默认分组，别把一个查看动作变成错误弹窗。
      */
     @PostMapping("/{id}/open-dir")
     public Map<String, Object> openDir(@PathVariable String id, HttpServletRequest req) {
-        groups.require(AuthSupport.requireUserId(req), id);
-        Path dir = groups.pathOf(AuthSupport.requireUserId(req), id);
-        if (!Files.isDirectory(dir)) {
-            throw new ApiException(404, "目录不存在: " + dir);
+        String userId = AuthSupport.requireUserId(req);
+        Path dir;
+        try {
+            Group g = groups.require(userId, id);
+            dir = groups.projectDir(userId, g);
+            Files.createDirectories(dir);
+        } catch (Exception e) {
+            AppLog.info("分组目录打开时回落到默认分组: id=%s 原因=%s", id, e.getMessage());
+            Group def = groups.require(userId, AppConstants.DEFAULT_GROUP_ID);
+            dir = groups.projectDir(userId, def);
         }
         Opener.openDirectory(dir.toString());
         return Map.of("dir", dir.toString());
     }
 
     /**
-     * 分组级记录：长期记忆、项目约定、每日事实。
+     * 分组级记录：分组记忆、全局记忆、每日事实。
      *
-     * <p>这些都是 AgentScope 在会话过程中自动写进工作空间目录的文件，
-     * 直接读原文展示是最透明的做法（用户可自行编辑）。
-     *
-     * <p>注意作用域不同：{@code AGENTS.md} 是<b>空间级</b>的（该用户 workspace 根一份），
-     * 而长期记忆与每日记录 AgentScope 会再按 userId 分一层（workspace 下的 {@code <userId>/}）。
+     * <p>三者作用域不同，界面要分开显示：
+     * <ul>
+     *   <li>{@code memory} —— <b>分组记忆</b> {@code <项目>/.jagent/MEMORY.md}，只对这个项目生效；</li>
+     *   <li>{@code globalMemory} —— <b>全局记忆</b> {@code ~/.jagent/.agentscope/<userId>/MEMORY.md}，
+     *       由 AgentScope 维护（中间件注入、模型可写），所有分组共用；</li>
+     *   <li>{@code daily} —— AgentScope 自己按天写的记录（框架维护，只读展示）。</li>
+     * </ul>
      */
     @PostMapping("/{id}/records")
     public Map<String, Object> records(@PathVariable String id, HttpServletRequest req) {
         String userId = AuthSupport.requireUserId(req);
-        groups.require(userId, id); // 校验分组归属（纯读取，不建目录）
-        // workspace 已按用户隔离；但记忆仍由 AgentScope 在其内部按 userId 再分一层，跟分组无关
-        Path dir = UserPaths.of(userId).workspaceDir();
-        // 目录名取净化后的 userId，与 AgentScope 的落盘规则保持一致
-        Path userDir = dir.resolve(UserPaths.of(userId).userId());
+        Group g = groups.require(userId, id); // 校验分组归属
+        Path agent = groups.agentDir(userId, g);
+        Path project = groups.projectDir(userId, g);
+        // AgentScope 的工作空间与 <userId>/ 同级（~/.jagent/.agentscope/<userId>/）：
+        // AGENTS.md 与每日记忆都在那儿
+        Path ws = UserPaths.of(userId).workspaceDir();
 
         Map<String, Object> m = new LinkedHashMap<>();
-        m.put("root", dir.toAbsolutePath().toString());
-        m.put("memory", readIfExists(userDir.resolve(AppConstants.MEMORY_MD)));
-        m.put("agents", readIfExists(dir.resolve(AppConstants.AGENTS_MD)));
-        m.put("daily", listDaily(userDir.resolve("memory")));
+        m.put("project", project.toString());
+        m.put("root", agent.toString());
+        m.put("memory", readIfExists(agent.resolve(AppConstants.MEMORY_MD)));
+        m.put("globalMemory", readIfExists(UserPaths.of(userId).agentMemoryFile()));
+        String agents = readIfExists(ws.resolve(AppConstants.AGENTS_MD));
+        m.put("agents", agents.isEmpty()
+                ? readIfExists(UserPaths.workspaceRoot().resolve(AppConstants.AGENTS_MD))
+                : agents);
+        m.put("daily", listDaily(ws.resolve("memory")));
         return m;
     }
 

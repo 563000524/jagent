@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fastagent.entity.file.FileView;
 import com.fastagent.util.AppLog;
+import com.fastagent.util.ErrorTexts;
 import com.fastagent.util.UserPaths;
 import com.fastagent.constant.AppConstants;
 import com.fastagent.service.biz.chat.resp.StreamPage;
@@ -28,24 +29,71 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 
 /**
- * 每次提问的对话消息流文件（AgentScope 自己的会话记录照旧，这里只多写一份可重复读的副本）。
+ * 会话目录下的一次「发言」记录（AgentScope 自己的会话记录照旧，这里只多写一份可重复读的副本）。
  *
  * <p>路径固定 {@code ~/.jagent/<userId>/group/<groupId>/<sessionId>/<threadId>}：
  * 一行一个 AgentEvent 的 JSON，尾部补 {@code sessionId} / {@code threadId}。
- * 同一 threadId 的 resume 直接往后追加，所以从头读能还原「这一次提问」的完整过程。
+ * <b>一次提问与它的回答各有自己的 threadId 和文件</b>，两者的先后顺序由同目录的
+ * {@code flow.txt} 记录（一行 {@code {"threadId","kind","createdAt"}}），
+ * 历史回看 = 读这份流水 + 逐个打开 threadId 文件，像瀑布流一样淌下来。
  *
  * <p>读取用字节偏移 {@code pos}：SSE 从该处追平已有事件后继续跟随追加，每帧带自己的 pos。
  * cursor 只推进到完整换行处 —— 不会把 UTF-8 字符或一行 JSON 截成半截。
- * 结束状态写在同级 {@code <threadId>.done} 标记里。
+ *
+ * <p><b>结束不靠旁挂文件</b>：一条记录写完（成功 / 失败 / 用户停止，即 {@code doFinally}）时，
+ * 往同一个文件尾部补一行 {@code CUSTOM(stream_end)}，它是文件的最后一行。
+ * 读者（{@link #stream}、{@link #itemOf}）看到这行就知道「不会再有新事件了」，
+ * 文件本身是自洽的，不需要额外的状态文件去跟数据同步。
  */
 @Service
 public class ThreadStreamStore {
 
     private final ObjectMapper mapper = JsonFiles.reader();
 
-    /** 新提问：建空文件，清掉旧的结束标记 */
+    /** 新提问：建空文件 */
     public void begin(String userId, String groupId, String sessionId, String threadId) {
         prepare(userId, groupId, sessionId, threadId);
+    }
+
+    /**
+     * 用户提问也是一条独立记录：自己的 threadId、自己一个文件，写完就结束。
+     *
+     * <p>这样一次问答在磁盘上是「两个 threadId、两个文件」，靠 {@code flow.txt} 的
+     * 追加顺序连起来 —— 恢复历史时逐条打开就行，不必再猜哪条是问、哪条是答。
+     */
+    public void userMessage(String userId, String groupId, String sessionId,
+                            String threadId, String text) {
+        prepare(userId, groupId, sessionId, threadId);
+        append(userId, groupId, sessionId, threadId,
+                new CustomEvent("user_message", Map.of("text", text)));
+        finish(userId, groupId, sessionId, threadId);
+    }
+
+    /**
+     * 往会话流水 {@code flow.txt} 追加一行索引（threadId + 谁说的 + 时间）。
+     *
+     * <p>它是这个会话唯一的顺序来源：不去改 {@code sessions.json}（那是会话列表的元数据），
+     * 也不靠扫描目录排序 —— 那个在跨盘/拷贝之后就不可靠了。
+     */
+    public synchronized void appendFlow(String userId, String groupId, String sessionId,
+                                        String threadId, String kind) {
+        Path file = flowFile(userId, groupId, sessionId);
+        try {
+            Files.createDirectories(file.getParent());
+            ObjectNode n = mapper.createObjectNode();
+            n.put("threadId", threadId);
+            n.put("kind", kind);
+            n.put("createdAt", java.time.OffsetDateTime.now().toString());
+            Files.writeString(file, mapper.writeValueAsString(n) + "\n", StandardCharsets.UTF_8,
+                    StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        } catch (Exception e) {
+            // 流水写不进去也不能废掉这一轮：内容仍在 thread 文件里，只是这次历史缺一条索引
+            AppLog.warn("会话流水写入失败（thread=%s）: %s", threadId, e.getMessage());
+        }
+    }
+
+    private Path flowFile(String userId, String groupId, String sessionId) {
+        return sessionDir(userId, groupId, sessionId).resolve(AppConstants.FLOW_FILE);
     }
 
     /** 一个原生事件 → 一行 JSON */
@@ -64,29 +112,62 @@ public class ThreadStreamStore {
         }
     }
 
-    /** 流异常补一帧 CUSTOM(stream_error)，和原来的 SSE 错误帧语义一致 */
+    /**
+     * 流异常补一帧 CUSTOM(stream_error)，和原来的 SSE 错误帧语义一致。
+     *
+     * <p>文案在这里就翻译成人话：原始异常（含模型服务返回的 JSON）只进日志，
+     * 界面上不能铺英文堆栈，见 {@link ErrorTexts}。
+     */
     public void error(String userId, String groupId, String sessionId, String threadId, Throwable err) {
-        String message = err.getMessage() == null ? err.getClass().getSimpleName() : err.getMessage();
+        String message = ErrorTexts.of(err);
         append(userId, groupId, sessionId, threadId,
                 new CustomEvent("stream_error", Map.of("message", message)));
         finish(userId, groupId, sessionId, threadId);
     }
 
-    /** 标记该 threadId 的事件流结束（成功 / 失败 / 停止） */
+    /**
+     * 标记该 threadId 的事件流结束（成功 / 失败 / 停止）。
+     *
+     * <p>写的是文件最后一行 {@code CUSTOM(stream_end)}，不是同级标记文件 ——
+     * 一轮的记录自闭合，拷走/删除都只涉及这一个文件。
+     * 重复调用（{@code stream_error} 之后 {@code doFinally} 还会再调一次）不会重复写。
+     */
     public synchronized void finish(String userId, String groupId, String sessionId, String threadId) {
-        Path marker = doneMarker(pathOf(userId, groupId, sessionId, threadId));
+        Path path = pathOf(userId, groupId, sessionId, threadId);
+        if (ended(path)) {
+            return;
+        }
+        append(userId, groupId, sessionId, threadId,
+                new CustomEvent(AppConstants.STREAM_END, Map.of()));
+    }
+
+    /** 文件最后一行是不是结束事件（不存在 / 空文件 都算没结束） */
+    private boolean ended(Path path) {
+        if (!Files.isRegularFile(path)) {
+            return false;
+        }
         try {
-            Files.createDirectories(marker.getParent());
-            Files.writeString(marker, "done\n", StandardCharsets.UTF_8,
-                    StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
-        } catch (IOException e) {
-            AppLog.warn("对话消息流结束标记写入失败（thread=%s）: %s", threadId, e.getMessage());
+            List<String> lines = Files.readAllLines(path, StandardCharsets.UTF_8);
+            for (int i = lines.size() - 1; i >= 0; i--) {
+                String line = lines.get(i);
+                if (line.isBlank()) {
+                    continue;
+                }
+                ObjectNode n = (ObjectNode) mapper.readTree(line);
+                return "CUSTOM".equals(n.path("type").asText())
+                        && AppConstants.STREAM_END.equals(n.path("name").asText());
+            }
+            return false;
+        } catch (Exception e) {
+            // 半截行 / 读写竞态：当作还没结束，交给下一轮 finish
+            return false;
         }
     }
 
     /**
      * 从 pos 字节处开始订阅事件流：先把文件里已有的事件追平，再跟着新追加的事件推，
-     * 看到 {@code <threadId>.done} 后结束。同一个 threadId 可以从任意 pos 重复订阅。
+     * 文件的最后一行是 {@code CUSTOM(stream_end)} 时结束。同一个 threadId 可以从任意 pos 重复订阅
+     * （哪怕 pos 已经越过结束事件，也照样立刻收尾）。
      */
     public SseEmitter stream(String userId, String threadId, long pos) {
         Path path = find(userId, threadId);
@@ -129,80 +210,222 @@ public class ThreadStreamStore {
         return emitter;
     }
 
-    // ---------- 读取：某会话每一轮涉及的文件 ----------
-
     /**
-     * 一次提问涉及的文件。
+     * 一条历史气泡（{@code flow.txt} 的一行投影出来的）。
      *
-     * @param threadId 这一轮的 threadId（时间戳生成，天然有序）
-     * @param files    本轮 {@code CUSTOM(file)} 事件里的文件，按出现顺序
+     * <p>提问和回答是<b>两条独立的记录、两个 threadId</b>：提问只有文本，回答才带思考、
+     * 用量与文件。界面按 {@code flow.txt} 的顺序把它们排成瀑布流。
      */
-    public record Round(String threadId, List<FileView> files) {
+    public record Item(String role, String threadId, String text, String reasoning,
+                       List<FileView> files, String createdAt,
+                       int inputTokens, int outputTokens, int totalTokens) {
+    }
+
+    /** {@code flow.txt} 的一行：一次「发言」的索引（threadId + 谁说的 + 时间） */
+    public record FlowItem(String threadId, String kind, String createdAt) {
     }
 
     /**
-     * 按轮次取文件：扫该会话目录下的所有 thread 文件（文件名就是时间戳，排序即时间序），
-     * 逐个抽 {@code CUSTOM(file)} 事件。
+     * 一页历史（从最新往旧取，按轮切分）。
      *
-     * <p>这就是「历史回看时文件挂在哪条回答下面」的全部依据 —— 不另存索引，
-     * 会话记录本身就是索引。
+     * @param items   这一页的气泡，按时间<b>正序</b>（界面直接顺序渲染）
+     * @param hasMore 更早的还有没有
+     * @param count   本页轮数
+     * @param before  下一页的游标：本页最早那一轮的 threadId；没更多时为 {@code null}
      */
-    public List<Round> filesByRound(String userId, String groupId, String sessionId) {
+    public record HistoryPage(List<Item> items, boolean hasMore, int count, String before) {
+    }
+
+    /**
+     * 按 {@code flow.txt} 的顺序投影一页会话历史。
+     *
+     * <p>顺序不靠文件名猜、也不塞进 {@code sessions.json}：会话目录里的 {@code flow.txt}
+     * 就是流水账，一行一条（{@code {"threadId","kind","createdAt"}}），提问与回答各占一行。
+     * 恢复历史 = 读这个索引 + 逐个打开它指向的 thread 文件，像瀑布流一样往下淌。
+     *
+     * <p>分页<b>按轮切</b>（一次提问 + 紧跟的那条回答算一轮），所以翻页不会把问答拆到两页。
+     * 从最新往旧数：不给 {@code before} 就是最后 {@code limit} 轮。
+     */
+    public HistoryPage history(String userId, String groupId, String sessionId,
+                              String before, int limit) {
         Path dir = sessionDir(userId, groupId, sessionId);
-        if (!Files.isDirectory(dir)) {
-            return List.of();
+        List<FlowItem> flow = readFlow(dir);
+        if (flow.isEmpty()) {
+            return new HistoryPage(List.of(), false, 0, null);
         }
-        List<Path> threads;
-        try (Stream<Path> list = Files.list(dir)) {
-            threads = list.filter(Files::isRegularFile)
-                    .filter((p) -> !p.getFileName().toString().endsWith(AppConstants.DONE_SUFFIX))
-                    .sorted(java.util.Comparator.comparing((Path p) -> p.getFileName().toString()))
-                    .toList();
-        } catch (IOException e) {
-            AppLog.warn("读取会话事件文件失败: %s — %s", dir, e.getMessage());
-            return List.of();
+        List<int[]> rounds = roundsOf(flow);
+        int end = rounds.size();
+        if (before != null && !before.isBlank()) {
+            int idx = roundOf(flow, rounds, before);
+            end = idx < 0 ? 0 : idx; // 游标已不在（被删/改了）：当作没有更早的
         }
-        List<Round> out = new ArrayList<>();
-        for (Path t : threads) {
-            out.add(new Round(t.getFileName().toString(), filesOf(t)));
+        int cap = Math.max(1, limit);
+        int from = Math.max(0, end - cap);
+        List<Item> out = new ArrayList<>();
+        for (int i = from; i < end; i++) {
+            int[] r = rounds.get(i);
+            for (int j = r[0]; j < r[1]; j++) {
+                FlowItem meta = flow.get(j);
+                Item it = itemOf(dir.resolve(segment(meta.threadId())), meta);
+                if (it != null) {
+                    out.add(it);
+                }
+            }
         }
-        return out;
+        boolean hasMore = from > 0;
+        return new HistoryPage(out, hasMore, end - from,
+                hasMore ? flow.get(rounds.get(from)[0]).threadId() : null);
     }
 
-    /** 一个 thread 文件里的文件事件；同一路径只留最后一条（重跑会产出同名文件） */
-    private List<FileView> filesOf(Path thread) {
-        Map<String, FileView> byPath = new java.util.LinkedHashMap<>();
-        try (Stream<String> lines = Files.lines(thread, StandardCharsets.UTF_8)) {
+    /** 把流水按轮分组：一条提问 + 紧跟它的那条回答 = 一轮；孤立的条目自己算一轮 */
+    private List<int[]> roundsOf(List<FlowItem> flow) {
+        List<int[]> rounds = new ArrayList<>();
+        int i = 0;
+        while (i < flow.size()) {
+            int start = i;
+            int end = i + 1;
+            if ("user".equals(flow.get(i).kind())
+                    && end < flow.size() && "assistant".equals(flow.get(end).kind())) {
+                end++;
+            }
+            rounds.add(new int[]{start, end});
+            i = end;
+        }
+        return rounds;
+    }
+
+    /** 游标 threadId 属于第几轮（找不到返回 -1） */
+    private int roundOf(List<FlowItem> flow, List<int[]> rounds, String threadId) {
+        for (int i = 0; i < rounds.size(); i++) {
+            int[] r = rounds.get(i);
+            for (int j = r[0]; j < r[1]; j++) {
+                if (threadId.equals(flow.get(j).threadId())) {
+                    return i;
+                }
+            }
+        }
+        return -1;
+    }
+
+    /** 读 {@code flow.txt}；被删了 / 空 / 半截行都按能读多少算多少 */
+    private List<FlowItem> readFlow(Path dir) {
+        Path file = dir.resolve(AppConstants.FLOW_FILE);
+        if (!Files.isRegularFile(file)) {
+            return List.of();
+        }
+        List<FlowItem> out = new ArrayList<>();
+        try (Stream<String> lines = Files.lines(file, StandardCharsets.UTF_8)) {
             lines.forEach((line) -> {
                 if (line.isBlank()) {
                     return;
                 }
                 try {
                     ObjectNode n = (ObjectNode) mapper.readTree(line);
-                    if (!"CUSTOM".equals(n.path("type").asText()) || !"file".equals(n.path("name").asText())) {
+                    String threadId = n.path("threadId").asText("");
+                    if (threadId.isBlank()) {
                         return;
                     }
-                    com.fasterxml.jackson.databind.JsonNode v = n.path("value");
-                    String path = v.path("path").asText("");
-                    if (path.isBlank()) {
-                        return;
-                    }
-                    FileView view = new FileView(path,
-                            v.path("name").asText(""),
-                            v.path("size").asLong(0),
-                            v.path("action").asText(""),
-                            v.path("preview").asText("none"),
-                            v.hasNonNull("description") ? v.path("description").asText() : null);
-                    byPath.remove(path);
-                    byPath.put(path, view);
+                    out.add(new FlowItem(threadId,
+                            n.path("kind").asText("assistant"),
+                            n.path("createdAt").asText("")));
                 } catch (Exception ignored) {
-                    // 单行坏了不影响其余事件
+                    // 进程被杀时可能留下半截行：跳过这一行，不影响前面
                 }
             });
         } catch (IOException e) {
-            AppLog.warn("读取一轮事件失败: %s — %s", thread, e.getMessage());
+            AppLog.warn("读取会话流水失败: %s — %s", file, e.getMessage());
+            return List.of();
         }
-        return new ArrayList<>(byPath.values());
+        return out;
+    }
+
+
+    /**
+     * 一个 thread 文件 → 一条气泡。
+     *
+     * <p><b>正文与思考必须分开取</b>：{@code TEXT_BLOCK_DELTA} 才是回答，
+     * {@code THINKING_BLOCK_DELTA} 是思考。AgentScope 自己的 transcript 把思考也写成了
+     * ASSISTANT 消息的正文，直接投影会让历史里的回答多出一大段英文独白，
+     * 而且和流式期间的正文对不上（界面于是多出一条重复气泡）—— 所以我们改用这份事件流。
+     */
+    private Item itemOf(Path thread, FlowItem meta) {
+        boolean isUser = "user".equals(meta.kind());
+        StringBuilder content = new StringBuilder();
+        StringBuilder reasoning = new StringBuilder();
+        String[] userText = {null};
+        int[] tokens = {0, 0, 0};
+        Map<String, FileView> files = new java.util.LinkedHashMap<>();
+        boolean[] any = {false};
+        try (Stream<String> lines = Files.lines(thread, StandardCharsets.UTF_8)) {
+            lines.forEach((line) -> {
+                if (line.isBlank()) {
+                    return;
+                }
+                ObjectNode n;
+                try {
+                    n = (ObjectNode) mapper.readTree(line);
+                } catch (Exception e) {
+                    return; // 正在写入的最后一行可能是半截
+                }
+                // 子 agent 的事件不算这一轮的正文，否则会把子任务的输出混进回答里
+                if (!n.path("source").asText("").isBlank()) {
+                    return;
+                }
+                any[0] = true;
+                String type = n.path("type").asText("");
+                switch (type) {
+                    case "TEXT_BLOCK_DELTA" -> content.append(n.path("delta").asText(""));
+                    case "THINKING_BLOCK_DELTA" -> reasoning.append(n.path("delta").asText(""));
+                    case "MODEL_CALL_END" -> {
+                        com.fasterxml.jackson.databind.JsonNode u = n.path("usage");
+                        tokens[0] += u.path("inputTokens").asInt(0);
+                        tokens[1] += u.path("outputTokens").asInt(0);
+                        tokens[2] += u.path("totalTokens").asInt(0);
+                    }
+                    case "CUSTOM" -> {
+                        String name = n.path("name").asText("");
+                        com.fasterxml.jackson.databind.JsonNode v = n.path("value");
+                        if ("user_message".equals(name)) {
+                            userText[0] = v.path("text").asText("");
+                        } else if ("file".equals(name)) {
+                            String path = v.path("path").asText("");
+                            if (!path.isBlank()) {
+                                files.remove(path);
+                                files.put(path, new FileView(path,
+                                        v.path("name").asText(""),
+                                        v.path("size").asLong(0),
+                                        v.path("action").asText(""),
+                                        v.path("preview").asText("none"),
+                                        v.hasNonNull("description") ? v.path("description").asText() : null));
+                            }
+                        }
+                    }
+                    default -> {
+                        // 其余事件（工具调用等）不进历史气泡
+                    }
+                }
+            });
+        } catch (IOException e) {
+            AppLog.warn("读取一条对话记录失败: %s — %s", thread, e.getMessage());
+            return null;
+        }
+        if (!any[0]) {
+            return null;
+        }
+        if (isUser) {
+            if (userText[0] == null || userText[0].isBlank()) {
+                return null; // 提问文件里没有内容（写失败 / 半截），这条流水跳过
+            }
+            return new Item("user", meta.threadId(), userText[0], "", List.of(),
+                    meta.createdAt(), 0, 0, 0);
+        }
+        if (content.isEmpty() && reasoning.isEmpty() && files.isEmpty()) {
+            // 这一轮失败了（只有 stream_error，没有任何输出）：不显示空回答气泡
+            return null;
+        }
+        return new Item("assistant", meta.threadId(), content.toString(), reasoning.toString(),
+                new ArrayList<>(files.values()), meta.createdAt(),
+                tokens[0], tokens[1], tokens[2]);
     }
 
     // ---------- 内部 ----------
@@ -213,6 +436,9 @@ public class ThreadStreamStore {
         try {
             byte[] all = Files.readAllBytes(path);
             long from = Math.max(0, Math.min(pos, all.length));
+            // 结束与否只看「文件的最后一行」：结束事件一定是最后写入的那行，
+            // 与当前从哪个 pos 开始读无关 —— 从任意位置续订都能立刻知道这一轮已经结束。
+            boolean done = false;
             byte[] bytes = Arrays.copyOfRange(all, (int) from, all.length);
             int lastNl = -1;
             for (int i = bytes.length - 1; i >= 0; i--) {
@@ -222,7 +448,8 @@ public class ThreadStreamStore {
                 }
             }
             if (lastNl < 0) {
-                return new StreamPage(from, List.of(), Files.exists(doneMarker(path)));
+                // 从 pos 到文件尾没有完整的行：可能只有半截新行；此时以整份文件判断是否已结束
+                return new StreamPage(from, List.of(), ended(path));
             }
             String chunk = new String(bytes, 0, lastNl, StandardCharsets.UTF_8);
             List<ObjectNode> events = new ArrayList<>();
@@ -236,7 +463,14 @@ public class ThreadStreamStore {
                 node.put("pos", cursor);
                 events.add(node);
             }
-            return new StreamPage(cursor, events, Files.exists(doneMarker(path)));
+            if (!events.isEmpty()) {
+                ObjectNode last = events.get(events.size() - 1);
+                done = "CUSTOM".equals(last.path("type").asText())
+                        && AppConstants.STREAM_END.equals(last.path("name").asText());
+            } else {
+                done = ended(path);
+            }
+            return new StreamPage(cursor, events, done);
         } catch (IOException e) {
             throw new ApiException(500, "读取对话消息流失败: " + e.getMessage());
         }
@@ -255,7 +489,6 @@ public class ThreadStreamStore {
         Path path = pathOf(userId, groupId, sessionId, threadId);
         try {
             Files.createDirectories(path.getParent());
-            Files.deleteIfExists(doneMarker(path));
             Files.writeString(path, "", StandardCharsets.UTF_8,
                     StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
         } catch (IOException e) {
@@ -289,10 +522,6 @@ public class ThreadStreamStore {
         } catch (IOException e) {
             throw new ApiException(500, "查找对话消息流失败: " + e.getMessage());
         }
-    }
-
-    private static Path doneMarker(Path path) {
-        return path.resolveSibling(path.getFileName() + AppConstants.DONE_SUFFIX);
     }
 
     /** 每段都净化，防止 id 里的 / 或 .. 跳出 group 目录 */

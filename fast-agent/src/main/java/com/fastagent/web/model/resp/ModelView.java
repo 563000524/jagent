@@ -17,12 +17,18 @@ public class ModelView {
     private boolean supportsImages = false;
     private boolean supportsReasoning = false;
     private boolean active;
+    /** 是否来自配置文件的预设模型（界面只读：不能编辑/删除，只能设为默认或选用） */
+    private boolean preset;
 
     // 只读派生字段
     private boolean hasApiKey;
     private String apiKeyMasked;
 
     public static ModelView of(ModelEntry e) {
+        return of(e, false, false);
+    }
+
+    public static ModelView of(ModelEntry e, boolean preset, boolean active) {
         ModelView v = new ModelView();
         v.id = e.getId();
         v.name = e.getName();
@@ -32,7 +38,8 @@ public class ModelView {
         v.supportsToolCall = e.isSupportsToolCall();
         v.supportsImages = e.isSupportsImages();
         v.supportsReasoning = e.isSupportsReasoning();
-        v.active = e.isActive();
+        v.active = active;
+        v.preset = preset;
         v.hasApiKey = e.hasApiKey();
         v.apiKeyMasked = e.maskedApiKey();
         return v;
@@ -105,6 +112,14 @@ public class ModelView {
 
     public void setSupportsReasoning(boolean supportsReasoning) {
         this.supportsReasoning = supportsReasoning;
+    }
+
+    public boolean isPreset() {
+        return preset;
+    }
+
+    public void setPreset(boolean preset) {
+        this.preset = preset;
     }
 
     public boolean isActive() {

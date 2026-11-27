@@ -19,6 +19,15 @@ public class AppConfig {
     private boolean enableThinking = true;
     private int maxHistory = 20;
 
+    /**
+     * 当前默认模型的 id（新会话默认用它）。
+     *
+     * <p>为什么不写进 {@code models.json}：那份文件只放「自定义模型」，
+     * 预设模型来自 {@code application.yml}，不在用户文件里，因此「选了哪一条」
+     * 只能记在用户自己的设置里。留空表示按列表顺序取第一个可用的。
+     */
+    private String activeModelId = "";
+
     public static final String DEFAULT_SYSTEM_PROMPT =
             "你是 JAgent，一个专业、严谨的办公助手，擅长公文写作、会议纪要整理、数据汇总分析与日常事务处理。"
                     + "回答需结构化、结论先行、简洁准确。";
@@ -50,6 +59,9 @@ public class AppConfig {
 
     /** 归一化：补齐默认值，避免手工改坏配置导致启动异常 */
     public void normalize() {
+        if (activeModelId == null) {
+            activeModelId = "";
+        }
         if (maxHistory <= 0) {
             maxHistory = 20;
         }
@@ -67,6 +79,7 @@ public class AppConfig {
         c.temperature = temperature;
         c.enableThinking = enableThinking;
         c.maxHistory = maxHistory;
+        c.activeModelId = activeModelId;
         return c;
     }
 
@@ -92,6 +105,14 @@ public class AppConfig {
 
     public void setEnableThinking(boolean enableThinking) {
         this.enableThinking = enableThinking;
+    }
+
+    public String getActiveModelId() {
+        return activeModelId;
+    }
+
+    public void setActiveModelId(String activeModelId) {
+        this.activeModelId = activeModelId == null ? "" : activeModelId;
     }
 
     public int getMaxHistory() {

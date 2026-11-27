@@ -2,8 +2,10 @@ package com.fastagent.config.auth;
 
 import com.fastagent.constant.AppConstants;
 
+import cn.dev33.satoken.exception.SaTokenContextException;
 import cn.dev33.satoken.stp.StpUtil;
 import com.fastagent.util.AppLog;
+import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.web.servlet.HandlerInterceptor;
@@ -27,7 +29,21 @@ public class AuthInterceptor implements HandlerInterceptor {
         if ("OPTIONS".equalsIgnoreCase(req.getMethod())) {
             return true; // CORS 预检不带鉴权头
         }
-        if (!StpUtil.isLogin()) {
+        // 只校验首次进入的请求。异步分派（SSE 的 SseEmitter 结束时容器会再分派一次）与
+        // 错误分派都不再经过 Sa-Token 的 Filter，上下文没初始化，此时调 StpUtil 会抛
+        // SaTokenContextException；鉴权在原始 REQUEST 分派里已经做过了，这里直接放行。
+        if (req.getDispatcherType() != DispatcherType.REQUEST) {
+            return true;
+        }
+        boolean login;
+        try {
+            login = StpUtil.isLogin();
+        } catch (SaTokenContextException e) {
+            // 非标准分派路径（例如容器内部的转发）同样没有上下文：当作未登录，别冒 500
+            AppLog.warn("Sa-Token 上下文缺失，按未登录处理: %s %s", req.getMethod(), req.getRequestURI());
+            login = false;
+        }
+        if (!login) {
             AppLog.warn("拒绝未授权请求: %s %s", req.getMethod(), req.getRequestURI());
             res.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
             res.setCharacterEncoding(StandardCharsets.UTF_8.name());

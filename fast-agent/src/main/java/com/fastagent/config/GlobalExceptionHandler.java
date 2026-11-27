@@ -27,9 +27,10 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Map<String, Object>> handleOther(Exception e) {
+        // 原始异常只进日志（带堆栈）；给前端的必须是一句人话，
+        // 否则界面上会直接铺出 SaTokenContextException / SQL 片段这类东西
         AppLog.error(e, "接口异常");
-        String msg = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-        return build(500, "内部错误: " + msg);
+        return build(500, "服务内部错误，请稍后重试（详细原因见日志）");
     }
 
     private static ResponseEntity<Map<String, Object>> build(int status, String message) {

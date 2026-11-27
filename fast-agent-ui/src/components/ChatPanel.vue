@@ -11,7 +11,7 @@ const props = defineProps({
   sessionId: { type: String, default: '' },
   stream: { type: Object, default: null },
   stopping: { type: Boolean, default: false },
-  /** 可选模型列表（来自模型配置） */
+  /** 可选模型列表（来自模型配置：配置文件里的预设 + 用户自定义） */
   models: { type: Array, default: () => [] },
   /** 当前会话生效的模型 id */
   modelId: { type: String, default: '' },
@@ -46,6 +46,25 @@ const input = ref('')
 const scroller = ref(null)
 const box = ref(null)
 
+// ---------- 历史分页 ----------
+//
+// 打开会话只恢复最新 PAGE 轮，往上滚再取更早的一页 —— 顺序与游标都由后端
+// sessions.json 里登记的 threadId 决定，前端只记「当前最早的那一轮」。
+
+const PAGE = 10
+/** 还能不能再往上加载 */
+const hasMore = ref(false)
+/** 正在取更早的一页（防重复触发） */
+const loadingOlder = ref(false)
+/** 下一页游标：当前已加载的最早一轮的 threadId */
+let oldestBefore = ''
+/** 当前已加载的轮数（整页重载时按它取，别把用户翻出来的历史又缩回 10 轮） */
+let loadedTurns = 0
+
+// ---------- 模型下拉 ----------
+//
+// 分组切换/新建只在左侧栏做，输入框这里只留「这一轮用哪个模型」。
+
 // ---------- 滚动跟随 ----------
 //
 // 这一段必须声明在下面的 watch 之前：会话切换那个 watch 是 immediate 的，
@@ -77,9 +96,52 @@ let selfTop = -1
 function onScroll() {
   const el = scroller.value
   if (!el) return
+  // 滚到顶部附近就取更早的一页（不等到 0，手感更顺）
+  if (el.scrollTop < 80) loadOlder()
   // scroll 事件是异步派发的，标志位配不准；比位置最可靠
   if (Math.abs(el.scrollTop - selfTop) <= 1) return
   stickBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight <= STICK_PX
+}
+
+/**
+ * 往上滚到顶：取更早的一页，并把视觉位置钉在原来那条消息上。
+ *
+ * <p>直接 prepend 会让内容在顶部变长、用户眼前的内容整体往下跳，
+ * 所以要按「新增的高度」把 scrollTop 补回去。
+ */
+async function loadOlder() {
+  if (!hasMore.value || loadingOlder.value || !oldestBefore) return
+  if (!props.groupId || !props.sessionId) return
+  const el = scroller.value
+  const prevHeight = el ? el.scrollHeight : 0
+  const prevTop = el ? el.scrollTop : 0
+  loadingOlder.value = true
+  try {
+    const page = await api.getMessages(props.groupId, props.sessionId, {
+      before: oldestBefore,
+      limit: PAGE
+    })
+    const older = (page?.messages || []).map((m) =>
+      m.role === 'assistant' ? { ...m, meta: metaParts(m) } : m
+    )
+    if (older.length) {
+      messages.value = [...older, ...messages.value]
+      loadedTurns += page?.count || 0
+    }
+    hasMore.value = !!page?.hasMore
+    oldestBefore = page?.before || ''
+    await nextTick()
+    const box2 = scroller.value
+    if (box2) {
+      box2.scrollTop = box2.scrollHeight - prevHeight + prevTop
+      // 这次是我们自己拨的，别被 onScroll 当成用户滚离底部
+      selfTop = box2.scrollTop
+    }
+  } catch (e) {
+    logFrontend('warn', `加载更早的消息失败: ${e?.message || e}`)
+  } finally {
+    loadingOlder.value = false
+  }
 }
 
 /**
@@ -328,25 +390,40 @@ const suggestions = [
   { icon: '🔍', text: '总结这份合同的付款条款和风险点' }
 ]
 
-async function load() {
+/**
+ * 载入权威历史（默认只取最新 PAGE 轮）。
+ *
+ * @param {boolean} [keepWindow] 本轮结束时重载：按已加载的轮数取，
+ *        免得把用户往上翻出来的历史又缩回 10 轮。
+ */
+async function load(keepWindow = false) {
   try {
     if (!props.groupId || !props.sessionId) {
       messages.value = []
+      hasMore.value = false
+      oldestBefore = ''
+      loadedTurns = 0
       return
     }
-    const list = await api.getMessages(props.groupId, props.sessionId)
+    const limit = keepWindow ? Math.max(PAGE, loadedTurns) : PAGE
+    const page = await api.getMessages(props.groupId, props.sessionId, { limit })
+    const list = page?.messages || []
     // 元信息（时间 · 耗时 · token）在这里算一次并挂到消息上。
     // 放到模板里现算的话，流式期间每次重渲染都要对**每一条**历史回答重算
     // （toLocaleTimeString 不便宜），几十条 × 每秒几十次会明显吃主线程。
     // 文件（files）由后端按轮次挂好，这里不再拼。
-    const msgs = (list || []).map((m) => (m.role === 'assistant' ? { ...m, meta: metaParts(m) } : m))
+    const msgs = list.map((m) => (m.role === 'assistant' ? { ...m, meta: metaParts(m) } : m))
     messages.value = msgs
     pending.value = []
+    hasMore.value = !!page?.hasMore
+    oldestBefore = page?.before || ''
+    loadedTurns = page?.count || 0
     await nextTick()
     scrollToBottom()
   } catch (e) {
     logFrontend('warn', `加载会话消息失败: ${e?.message || e}`)
   } finally {
+
     // 告诉外层「权威历史已经就位」。排队中的下一条必须等这一跳完成再发：
     // 立刻发的话新一轮会在这个 tick 里把 running 置回 true，上面那条
     // 「seq 变化 → 重载」就被 running 守卫挡掉，上一轮的回答会在界面上整条消失。
@@ -376,7 +453,8 @@ watch(
 watch(
   () => props.stream?.seq,
   () => {
-    if (!running.value) load()
+    // keepWindow=true：按已加载的轮数重载，用户翻出来的历史不会被缩回 10 轮
+    if (!running.value) load(true)
   }
 )
 
@@ -452,17 +530,29 @@ onMounted(() => scrollToBottom(true))
 
 <template>
   <div class="chat">
+    <!-- 滚动容器保持原生 div：跟随滚动的逻辑直接读写 scrollTop，
+         el-scrollbar 的真实滚动节点在内部 wrap 上，取起来反而绕。 -->
     <div ref="scroller" class="messages" @scroll="onScroll" @wheel="onWheel">
+      <!-- 历史分页：打开会话只恢复最近 10 轮，往上滚到这里继续取更早的一页 -->
+      <div v-if="hasMore" class="older" @click="loadOlder">
+        {{ loadingOlder ? '正在加载更早的消息…' : '↑ 继续上滑加载更早的消息' }}
+      </div>
+
       <div v-if="!items.length" class="welcome">
-        <div class="welcome-title">有什么可以帮你？</div>
-        <div class="welcome-sub">
-          我可以协助公文写作、会议纪要、数据汇总、事务提醒等日常办公工作
-        </div>
+        <BrandMark :size="46" />
+        <h2 class="welcome-title">有什么可以帮你？</h2>
+        <p class="welcome-sub">公文写作、会议纪要、数据汇总、代码改动 —— 在你选的项目目录里直接动手</p>
         <div class="suggestions">
-          <div v-for="s in suggestions" :key="s.text" class="suggestion" @click="useSuggestion(s.text)">
+          <el-card
+            v-for="s in suggestions"
+            :key="s.text"
+            class="suggestion"
+            shadow="hover"
+            @click="useSuggestion(s.text)"
+          >
             <span class="ico">{{ s.icon }}</span>
-            <span>{{ s.text }}</span>
-          </div>
+            <span class="txt">{{ s.text }}</span>
+          </el-card>
         </div>
       </div>
 
@@ -470,45 +560,39 @@ onMounted(() => scrollToBottom(true))
         <div v-if="m.role === 'assistant'" class="avatar assistant">
           <BrandMark :size="28" />
         </div>
-        <div class="bubble">
-          <details v-if="m.reasoning" class="reasoning">
-            <summary>思考过程</summary>
-            <div class="reasoning-body">{{ m.reasoning }}</div>
-          </details>
 
-          <!-- 工具调用过程（AgentScope 的 TOOL_CALL_* / TOOL_RESULT_* 事件）。
-               默认折叠：一次任务可能读十几个文件，全展开会把回答挤出屏幕。
-               折叠态只留「图标 + 名称 + 状态」，参数与结果点开才看。 -->
-          <div v-if="m.tools && m.tools.length" class="tools">
-            <details v-for="t in m.tools" :key="t.id" class="tool" :class="t.status">
-              <summary class="tool-head">
+        <div class="bubble">
+          <el-collapse v-if="m.reasoning" class="reasoning">
+            <el-collapse-item title="思考过程" name="r">
+              <div class="reasoning-body">{{ m.reasoning }}</div>
+            </el-collapse-item>
+          </el-collapse>
+
+          <!-- 工具调用过程：默认折叠，一次任务可能读十几个文件 -->
+          <el-collapse v-if="m.tools && m.tools.length" class="tools">
+            <el-collapse-item v-for="t in m.tools" :key="t.id" :name="t.id">
+              <template #title>
                 <span class="tool-ico">{{ toolIcon(t.name) }}</span>
                 <span class="tool-name">{{ toolLabel(t.name) }}</span>
-                <span v-if="t.status === 'done'" class="tool-ok">✓</span>
-                <span v-else class="tool-dot"></span>
-              </summary>
+                <el-tag v-if="t.status === 'done'" size="small" type="success" class="tool-tag">完成</el-tag>
+                <el-tag v-else size="small" type="warning" class="tool-tag">执行中</el-tag>
+              </template>
               <div v-if="t.args" class="tool-line">
                 <span class="tool-k">参数</span><code>{{ t.args }}</code>
               </div>
               <div v-if="t.result" class="tool-line">
                 <span class="tool-k">结果</span><code>{{ shortResult(t.result) }}</code>
               </div>
-            </details>
-          </div>
+            </el-collapse-item>
+          </el-collapse>
 
-          <!-- 正文。
-               生成中走纯文本：`{{ }}` 只更新文本节点，而 v-html + markdown 渲染会重建
-               整棵 DOM 子树 —— 模型每秒能推几十个 delta，那样会把主线程占满（页面点不动）。
-               生成结束再渲染 Markdown（MarkdownBlock 内部按内容缓存渲染结果，
-               历史消息在后续流式重渲染中零开销）。 -->
+          <!-- 正文：生成中走纯文本（只更新文本节点），结束后再渲染 Markdown -->
           <div v-if="m.streaming && m.content" class="text plain">{{ m.content }}</div>
           <MarkdownBlock v-else-if="m.content" :text="m.content" />
 
           <span v-if="m.streaming" class="caret"></span>
 
-          <!-- 本轮涉及的文件：来自事件流里的 CUSTOM(file) 事件（实时），
-               历史回看时由后端按轮次挂在消息上。
-               点卡片 → 右侧滑出预览；右键 → 另存为 / 打开 / 所在文件夹。 -->
+          <!-- 本轮涉及的文件：来自事件流里的 CUSTOM(file) 事件 -->
           <div v-if="m.files && m.files.length" class="files">
             <FileCard
               v-for="f in m.files"
@@ -520,8 +604,8 @@ onMounted(() => scrollToBottom(true))
             />
           </div>
 
-          <div v-if="m.error" class="error">⚠ {{ m.error }}</div>
-          <!-- 回答下方一行小字：时间 · 耗时 · token（生成中不显示；meta 在 load() 里算好） -->
+          <el-alert v-if="m.error" :title="m.error" type="error" :closable="false" show-icon class="err" />
+
           <div
             v-if="m.role === 'assistant' && !m.streaming && !m.error && m.meta && m.meta.length"
             class="meta"
@@ -529,12 +613,12 @@ onMounted(() => scrollToBottom(true))
             <span v-for="(p, pi) in m.meta" :key="pi">{{ p }}</span>
           </div>
         </div>
+
         <div v-if="m.role === 'user'" class="avatar user">我</div>
       </div>
     </div>
 
     <div class="composer">
-      <!-- 待发送队列：直接贴在输入框上方（和输入框同一套圆角/阴影语言） -->
       <QueueList
         :items="queue"
         :paused="queuePaused"
@@ -545,51 +629,63 @@ onMounted(() => scrollToBottom(true))
         @notify="(t) => emit('notify', t)"
         @resume="emit('queue-resume')"
       />
+
       <div class="composer-box">
-        <textarea
+        <el-input
           ref="box"
           v-model="input"
-          rows="2"
+          type="textarea"
+          :rows="2"
+          resize="none"
           :placeholder="placeholder"
+          class="composer-input"
           @keydown="onKeydown"
           @compositionstart="composing = true"
           @compositionend="composing = false"
-        ></textarea>
+        />
+
         <div class="composer-actions">
-          <div class="composer-left">
-            <label v-if="models.length" class="model-pick">
-              <span class="pick-label">模型</span>
-              <select
-                :value="modelId"
-                :disabled="running"
-                :title="'切换当前会话使用的模型（会记住，下次进入这个会话自动恢复）'"
-                @change="emit('pick-model', $event.target.value)"
-              >
-                <option v-for="m in models" :key="m.id" :value="m.id">
-                  {{ m.name || m.id }}{{ m.hasApiKey ? '' : '（未配 Key）' }}
-                </option>
-              </select>
-            </label>
-            <span v-else class="hint">未配置模型，请到「配置中心 → 模型配置」添加</span>
-            <span class="hint">
-              {{ running ? 'Enter 排队 · Shift+Enter 换行' : 'Enter 发送 · Shift+Enter 换行' }}
-            </span>
-          </div>
-          <div class="send-btns">
-            <template v-if="running">
-              <button class="ghost" :disabled="stopping" @click="emit('stop')">
-                {{ stopping ? '停止中…' : '■ 停止' }}
-              </button>
-              <button
-                class="primary"
+          <div class="composer-right">
+            <el-select
+              v-if="models.length"
+              :model-value="modelId"
+              size="small"
+              :disabled="running"
+              class="pick model-pick"
+              title="切换当前会话使用的模型（会记住）"
+              @change="(v) => emit('pick-model', v)"
+            >
+              <el-option-group v-if="models.some((m) => m.preset)" label="预设">
+                <el-option
+                  v-for="m in models.filter((x) => x.preset)"
+                  :key="m.id"
+                  :label="(m.name || m.id) + (m.hasApiKey ? '' : '（未配 Key）')"
+                  :value="m.id"
+                />
+              </el-option-group>
+              <el-option-group v-if="models.some((m) => !m.preset)" label="自定义">
+                <el-option
+                  v-for="m in models.filter((x) => !x.preset)"
+                  :key="m.id"
+                  :label="(m.name || m.id) + (m.hasApiKey ? '' : '（未配 Key）')"
+                  :value="m.id"
+                />
+              </el-option-group>
+            </el-select>
+
+            <div class="send-btns">
+              <el-button v-if="running" :loading="stopping" @click="emit('stop')">
+                {{ stopping ? '停止中…' : '停止' }}
+              </el-button>
+              <el-button
+                type="primary"
                 :disabled="!input.trim()"
-                title="生成中提交会排进上方的队列，这一轮结束后自动发出"
+                :title="running ? '生成中提交会排进上方的队列，这一轮结束后自动发出' : ''"
                 @click="submit"
               >
-                排队发送
-              </button>
-            </template>
-            <button v-else class="primary" :disabled="!input.trim()" @click="submit">发送</button>
+                {{ running ? '排队发送' : '发送' }}
+              </el-button>
+            </div>
           </div>
         </div>
       </div>
@@ -613,25 +709,47 @@ onMounted(() => scrollToBottom(true))
      平滑动画会被反复打断重启，WebKit 里表现为整页动画不停 + 用户滚轮被顶回去 */
 }
 
+.older {
+  margin: 0 auto 14px;
+  width: fit-content;
+  font-size: 12px;
+  color: var(--text-3);
+  cursor: pointer;
+  user-select: none;
+  padding: 4px 10px;
+  border-radius: 10px;
+}
+
+.older:hover {
+  color: var(--text-2);
+  background: var(--panel-2);
+}
+
+/* ---------- 空态 ---------- */
 .welcome {
-  max-width: 620px;
-  margin: 8vh auto 0;
+  max-width: 640px;
+  margin: 7vh auto 0;
   text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
 }
 
 .welcome-title {
+  margin: 14px 0 6px;
   font-size: 20px;
-  font-weight: 600;
-  margin-bottom: 8px;
+  font-weight: 650;
+  color: var(--text);
 }
 
 .welcome-sub {
-  color: var(--text-2);
+  margin: 0 0 22px;
+  color: var(--text-3);
   font-size: 13px;
-  margin-bottom: 24px;
 }
 
 .suggestions {
+  width: 100%;
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 10px;
@@ -639,28 +757,29 @@ onMounted(() => scrollToBottom(true))
 }
 
 .suggestion {
+  cursor: pointer;
+  border-radius: var(--radius);
+}
+
+.suggestion :deep(.el-card__body) {
   display: flex;
   gap: 8px;
   align-items: flex-start;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 12px;
+  padding: 12px 14px;
   font-size: 13px;
   color: var(--text-2);
-  cursor: pointer;
-  transition: all 0.15s;
 }
 
-.suggestion:hover {
-  border-color: #bcd0ff;
-  color: var(--primary);
-  box-shadow: var(--shadow);
+.suggestion:hover :deep(.el-card__body) {
+  color: var(--el-color-primary);
 }
 
 .suggestion .ico {
-  line-height: 1.3;
+  line-height: 1.4;
+  flex: none;
 }
+
+/* ---------- 消息 ---------- */
 
 .row {
   display: flex;
@@ -685,19 +804,13 @@ onMounted(() => scrollToBottom(true))
   font-weight: 600;
 }
 
-.avatar.assistant {
-  /* 底色由 BrandMark 自己画（圆角渐变方块）。这里别再垫一层纯色：
-     SVG 圆角半径和容器圆角差 0.3px，会从四个角漏出细蓝边。 */
-  color: #fff;
-}
-
 .avatar.user {
   background: #e7ebf5;
   color: var(--text-2);
 }
 
 .bubble {
-  max-width: 72%;
+  max-width: 74%;
   padding: 10px 14px;
   border-radius: var(--radius);
   background: var(--panel);
@@ -708,14 +821,13 @@ onMounted(() => scrollToBottom(true))
 }
 
 .row.user .bubble {
-  background: var(--primary);
-  border-color: var(--primary);
+  background: var(--el-color-primary);
+  border-color: var(--el-color-primary);
   color: #fff;
   box-shadow: none;
 }
 
-/* 系统提示（目前只有「较早的对话已压缩」）：居中的一行小字，不是对话气泡 ——
-   它既不是用户说的，也不是模型答的，别让它读起来像其中任何一边。 */
+/* 系统提示（如「较早的对话已压缩」）：居中的一行小字，不像任何一方说的话 */
 .row.system {
   justify-content: center;
   margin-bottom: 14px;
@@ -733,104 +845,75 @@ onMounted(() => scrollToBottom(true))
   text-align: center;
 }
 
-/* ---------- 回答正文 ----------
-   Markdown 渲染块（MarkdownBlock.vue）自带排版样式，这里只留两态共用的基础样式
-   与「生成中纯文本」的换行规则。 */
-
 .text {
   line-height: 1.7;
   word-break: break-word;
 }
 
-/* 生成中的纯文本：保留换行与缩进，等生成结束再换成 Markdown 渲染的节点 */
 .text.plain {
   white-space: pre-wrap;
 }
 
-.reasoning {
+/* ---------- 思考过程 / 工具调用（用 el-collapse，压到「一行小标题」的密度） ---------- */
+
+.reasoning,
+.tools {
   margin-bottom: 8px;
+  border: none;
+}
+
+.reasoning :deep(.el-collapse-item__header),
+.tools :deep(.el-collapse-item__header) {
+  height: auto;
+  min-height: 28px;
+  padding: 2px 8px;
   font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-3);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+
+.tools :deep(.el-collapse-item__header) {
+  color: var(--text-2);
+}
+
+.reasoning :deep(.el-collapse-item__wrap),
+.tools :deep(.el-collapse-item__wrap) {
+  border: none;
+  background: transparent;
+}
+
+.reasoning :deep(.el-collapse-item__content),
+.tools :deep(.el-collapse-item__content) {
+  padding: 6px 2px 2px;
+  font-size: 12.5px;
+}
+
+.reasoning-body {
+  white-space: pre-wrap;
   color: var(--text-2);
   border-left: 2px solid var(--border);
   padding-left: 8px;
 }
 
-.reasoning summary {
-  cursor: pointer;
-  color: var(--text-3);
-  outline: none;
-}
-
-.reasoning-body {
-  white-space: pre-wrap;
-  margin-top: 6px;
-}
-
-/* ---------- 工具调用卡片（AgentScope 的 TOOL_CALL_* / TOOL_RESULT_* 事件） ---------- */
-
-.tools {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-bottom: 8px;
-}
-
-.tool {
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 6px 10px;
-  font-size: 12.5px;
-}
-
-.tool.done {
-  opacity: 0.82;
-}
-
-.tool-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--text-2);
-  cursor: pointer;
-}
-
-/* summary 用了 flex，浏览器默认的展开三角会被吃掉，这里自己画一个 */
-summary.tool-head::-webkit-details-marker {
-  display: none;
-}
-
-summary.tool-head::before {
-  content: '▸';
-  flex: none;
-  font-size: 11px;
-  color: var(--text-3);
-}
-
-details[open] > summary.tool-head::before {
-  content: '▾';
+.tools :deep(.el-collapse-item) {
+  margin-bottom: 4px;
 }
 
 .tool-ico {
   flex: none;
+  margin-right: 5px;
 }
 
 .tool-name {
   font-weight: 500;
 }
 
-.tool-ok {
-  margin-left: auto;
-  color: var(--primary);
-}
-
-/* 执行中的小圆点：复用 caret 的 blink 动画，不引额外图标 */
-.tool-dot {
-  margin-left: auto;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--primary);
-  animation: blink 1s steps(2) infinite;
+.tool-tag {
+  margin-left: 8px;
+  transform: scale(0.9);
 }
 
 .tool-line {
@@ -853,9 +936,8 @@ details[open] > summary.tool-head::before {
   color: var(--text-2);
 }
 
-/* ---------- 涉及的文件 ---------- */
+/* ---------- 文件卡片 ---------- */
 
-/* 一行两张卡（宽度 50%），多了自动换行；单张时也只占一半，不会拉成一条长板 */
 .files {
   display: flex;
   flex-wrap: wrap;
@@ -872,7 +954,7 @@ details[open] > summary.tool-head::before {
   display: inline-block;
   width: 7px;
   height: 14px;
-  background: var(--primary);
+  background: var(--el-color-primary);
   vertical-align: -2px;
   animation: blink 1s steps(2) infinite;
 }
@@ -883,10 +965,9 @@ details[open] > summary.tool-head::before {
   }
 }
 
-.error {
-  color: var(--danger);
-  font-size: 12.5px;
-  margin-top: 6px;
+.err {
+  margin-top: 8px;
+  padding: 4px 10px;
 }
 
 .meta {
@@ -905,95 +986,68 @@ details[open] > summary.tool-head::before {
 .meta span + span::before {
   content: '·';
   margin-right: 6px;
-  color: var(--text-3);
   opacity: 0.6;
 }
 
+/* ---------- 输入区 ---------- */
+
 .composer {
-  padding: 12px 28px 20px;
+  padding: 10px 28px 20px;
 }
 
 .composer-box {
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 12px;
-  padding: 10px 12px 8px;
+  padding: 8px 12px 8px;
   box-shadow: var(--shadow);
   transition: border-color 0.15s;
 }
 
 .composer-box:focus-within {
-  border-color: #bcd0ff;
+  border-color: var(--el-color-primary-light-5);
 }
 
-.composer-box textarea {
+/* 输入框自己去边框：外层盒子已经是「输入框」了，再套一层边框会变成双线 */
+.composer-input :deep(.el-textarea__inner) {
   border: none;
-  padding: 2px 0 6px;
-  resize: none;
-  max-height: 180px;
-  line-height: 1.6;
-}
-
-.composer-box textarea:focus {
   box-shadow: none;
+  padding: 4px 0 6px;
+  background: transparent;
+  font-size: 13.5px;
+  line-height: 1.7;
 }
 
 .composer-actions {
   display: flex;
   align-items: center;
+  /* 只剩模型下拉 + 发送按钮，统一靠右 */
   justify-content: flex-end;
   gap: 10px;
+  padding-top: 6px;
 }
 
-/* 生成中「停止」与「排队发送」并排 */
-.send-btns {
+/* 模型选择与发送按钮一起靠右 */
+.composer-right {
   display: flex;
   align-items: center;
   gap: 8px;
   flex: none;
 }
 
-.hint {
-  font-size: 11.5px;
-  color: var(--text-3);
-}
-
-.composer-left {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  /* 窄窗口下换行而不是溢出 */
-  flex-wrap: wrap;
-  row-gap: 6px;
-  min-width: 0;
+.pick {
+  width: 168px;
+  flex: 0 0 auto;
 }
 
 .model-pick {
-  display: inline-flex;
+  width: 190px;
+}
+
+.send-btns {
+  display: flex;
   align-items: center;
-  gap: 5px;
-  font-size: 11.5px;
-  color: var(--text-3);
-  flex: 0 1 auto;
-  min-width: 0;
-}
-
-.pick-label {
+  gap: 8px;
   flex: none;
-}
-
-.model-pick select {
-  max-width: 210px;
-  padding: 2px 4px;
-  font-size: 11.5px;
-  color: var(--text-2);
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-}
-
-.model-pick select:disabled {
-  opacity: 0.55;
 }
 </style>

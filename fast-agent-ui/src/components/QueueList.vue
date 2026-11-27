@@ -103,10 +103,12 @@ function onUp() {
 <template>
   <div v-if="items.length" class="queue">
     <div class="queue-head">
-      <span class="q-title" :class="{ paused }">{{ paused ? '排队已暂停' : `排队中 ${items.length} 条` }}</span>
-      <button v-if="paused" class="q-resume" title="接着发送队列里的消息" @click="emit('resume')">
+      <span class="q-title" :class="{ paused }">
+        {{ paused ? '排队已暂停' : `排队中 ${items.length} 条` }}
+      </span>
+      <el-button v-if="paused" text size="small" type="primary" @click="emit('resume')">
         继续发送
-      </button>
+      </el-button>
       <span class="q-tip">
         {{ paused ? '（上一轮被你停止了，确认后再往下发）' : '这一轮结束后自动依次发出' }}
       </span>
@@ -122,32 +124,37 @@ function onUp() {
         <span class="q-handle" title="按住拖动调整顺序" @mousedown="onHandleDown($event, it)"></span>
 
         <template v-if="editingId === it.id">
-          <textarea
+          <el-input
             :ref="setEditBox"
             v-model="draft"
-            rows="1"
+            size="small"
             class="q-edit"
             @keydown.enter.exact.prevent="commitEdit"
             @keydown.esc.prevent="cancelEdit"
-          ></textarea>
-          <button class="q-act ok" title="保存（Enter）" @click="commitEdit">✓</button>
-          <button class="q-act" title="取消（Esc）" @click="cancelEdit">✕</button>
+          />
+          <el-button text size="small" type="primary" title="保存（Enter）" @click="commitEdit">
+            ✓
+          </el-button>
+          <el-button text size="small" title="取消（Esc）" @click="cancelEdit">✕</el-button>
         </template>
 
         <template v-else>
-          <span v-if="i === 0" class="q-next" title="下一条就发它">下一条</span>
+          <el-tag v-if="i === 0" size="small" class="q-next" title="下一条就发它">下一条</el-tag>
           <span class="q-text" :title="it.text" @click="startEdit(it)">{{ it.text }}</span>
           <span class="q-acts">
-            <button
+            <el-button
               v-if="i > 0"
-              class="q-act"
+              text
+              size="small"
               title="插队：排到最前面，下一条就发它"
               @click="emit('top', it.id)"
             >
               ⇤
-            </button>
-            <button class="q-act" title="编辑" @click="startEdit(it)">✎</button>
-            <button class="q-act del" title="取消这条" @click="emit('remove', it.id)">🗑</button>
+            </el-button>
+            <el-button text size="small" title="编辑" @click="startEdit(it)">✎</el-button>
+            <el-button text size="small" type="danger" title="取消这条" @click="emit('remove', it.id)">
+              ✕
+            </el-button>
           </span>
         </template>
       </div>
@@ -167,7 +174,7 @@ function onUp() {
 
 .queue-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
   padding: 0 2px 6px;
 }
@@ -178,28 +185,13 @@ function onUp() {
   color: var(--text-2);
 }
 
+.q-title.paused {
+  color: var(--el-color-danger);
+}
+
 .q-tip {
   font-size: 11px;
   color: var(--text-3);
-}
-
-/* 暂停态：标题换成暖色，并给一个「继续发送」的出口 */
-.q-title.paused {
-  color: #b02a2e;
-}
-
-.q-resume {
-  padding: 1px 8px;
-  font-size: 11.5px;
-  line-height: 1.6;
-  color: var(--primary);
-  background: var(--primary-soft);
-  border: 1px solid transparent;
-  border-radius: 6px;
-}
-
-.q-resume:hover {
-  border-color: var(--primary);
 }
 
 .queue-list {
@@ -210,8 +202,8 @@ function onUp() {
 .q-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 7px 4px;
+  gap: 6px;
+  padding: 5px 4px;
   border-top: 1px solid var(--border);
   font-size: 13px;
   color: var(--text);
@@ -223,10 +215,10 @@ function onUp() {
 
 /* 插入指示线：拖动时显示落点 */
 .q-row.drop-before {
-  box-shadow: inset 0 2px 0 0 var(--primary);
+  box-shadow: inset 0 2px 0 0 var(--el-color-primary);
 }
 
-/* 拖动手柄：纯 CSS 画 6 个点，不依赖字体里有没有 ⠿ */
+/* 拖动手柄：纯 CSS 画点阵，不依赖字体里有没有 ⠿ */
 .q-handle {
   flex: none;
   width: 10px;
@@ -243,11 +235,6 @@ function onUp() {
 
 .q-next {
   flex: none;
-  font-size: 10.5px;
-  color: var(--primary);
-  background: var(--primary-soft);
-  border-radius: 4px;
-  padding: 1px 5px;
 }
 
 .q-text {
@@ -262,43 +249,12 @@ function onUp() {
 .q-edit {
   flex: 1;
   min-width: 0;
-  padding: 4px 6px;
-  font-size: 13px;
-  line-height: 1.5;
-  border: 1px solid var(--primary);
-  border-radius: 6px;
-  resize: none;
-  max-height: 120px;
 }
 
 .q-acts {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 2px;
-}
-
-.q-act {
-  padding: 1px 6px;
-  font-size: 12.5px;
-  line-height: 1.5;
-  color: var(--text-3);
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: 6px;
-}
-
-.q-act:hover {
-  color: var(--primary);
-  background: var(--panel-2);
-  border-color: var(--border);
-}
-
-.q-act.del:hover {
-  color: var(--danger);
-}
-
-.q-act.ok {
-  color: var(--primary);
+  gap: 0;
 }
 </style>

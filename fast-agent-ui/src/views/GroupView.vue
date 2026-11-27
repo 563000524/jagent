@@ -1,7 +1,9 @@
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, logFrontend, onEvent } from '../api/bridge'
-import { confirmDialog } from '../utils/confirm'
+import { friendlyError } from '../utils/friendlyError'
+import BrandMark from '../components/BrandMark.vue'
 import ChatPanel from '../components/ChatPanel.vue'
 import FilePreviewDrawer from '../components/FilePreviewDrawer.vue'
 
@@ -13,7 +15,7 @@ const DEFAULT_GROUP_ID = 'default'
 /**
  * 所有分组及其会话。名词约定：
  * - 分组（group）——界面概念，左侧树里的节点，点开是一组对话；后端对应一条 group 登记。
- * - 工作空间（workspace）——AgentScope 概念，即 ~/.jagent/<userId>/workspace/ 这个数据空间；
+ * - AgentScope 数据空间——即 ~/.jagent/.agentscope/ 这个目录，框架自己管；
  *   记忆、技能、工具配置由框架放在这里，同一用户的所有分组共用，界面上不直接暴露这个词。
  * - 对话（session）——分组内的一次会话，对应 AgentScope 的 sessionId。
  *
@@ -28,7 +30,6 @@ const currentGroupId = ref(DEFAULT_GROUP_ID)
 const currentId = ref('')
 const streams = reactive({}) // sessionId -> { content, reasoning, running, error, seq }
 const stopping = ref(false)
-const toast = ref('')
 /** 可选的模型列表（来自模型配置） */
 const models = ref([])
 
@@ -84,13 +85,14 @@ function qid() {
 }
 
 let offs = []
-let toastTimer = null
 /** 本组件是否已卸载：onMounted 里有 await，订阅要等 await 之后才注册，见 onMounted 末尾 */
 let unmounted = false
 
 const currentSession = computed(
   () => sessions.value.find((s) => s.sessionId === currentId.value) || null
 )
+/** 当前分组（顶栏显示名字与项目目录） */
+const currentGroup = computed(() => groups.value.find((g) => g.id === currentGroupId.value) || null)
 const currentStream = computed(() => streams[currentId.value] || null)
 
 /**
@@ -135,16 +137,15 @@ async function pickModel(id) {
   }
 }
 
+/** 轻提示：直接用 Element Plus 的消息条，不再自己画一个 toast */
 function notify(msg) {
-  toast.value = msg
-  clearTimeout(toastTimer)
-  toastTimer = setTimeout(() => (toast.value = ''), 3000)
+  ElMessage({ message: String(msg), duration: 2600, showClose: false })
 }
 
 /** 打开当前分组的数据目录（<用户目录>/.jagent/<u>/group/<groupId>/，含会话列表与每轮事件流） */
 async function openGroupDir() {
   try {
-    await api.openGroupDir(currentGroupId.value)
+    await api.openGroupDir(currentGroupId.value || DEFAULT_GROUP_ID)
   } catch (e) {
     notify(String(e?.message || e))
   }
@@ -327,6 +328,54 @@ function toggleGroup(gid) {
   expanded[gid] = !expanded[gid]
 }
 
+/**
+ * 切分组（对话输入框左边那个下拉）：把右侧切到这个分组的最近一条会话。
+ *
+ * <p>没有会话就顺手建一条 —— 切分组的目的就是「在这个组里说话」，
+ * 让人先看到空面板再去点「新建任务」多一步。
+ */
+async function pickGroup(gid) {
+  if (!gid || gid === currentGroupId.value) return
+  currentGroupId.value = gid
+  expanded[gid] = true
+  syncSessions()
+  const first = sessions.value[0]
+  if (first) {
+    currentId.value = ''
+    await openSession(first.sessionId)
+  } else {
+    await newSession(gid)
+  }
+}
+
+/**
+ * 新建分组：<b>选一个项目目录</b>。
+ *
+ * <p>分组就是项目目录本身 —— agent 在这个目录里干活，第一次会话时在它下面建
+ * {@code .jagent/}（分组记忆与状态都在里面）。名字默认取目录名，所以这里不问名字。
+ *
+ * <p>目录由后端弹系统选择框（WebView 里拿不到可靠的本地路径）；浏览器调试态会报错，
+ * 那种情况只能提示用户用桌面端。
+ */
+async function createGroup() {
+  let picked
+  try {
+    picked = await api.pickDirectory()
+  } catch (e) {
+    notify(`无法打开目录选择框：${e?.message || e}`)
+    return
+  }
+  if (!picked || picked.cancelled || !picked.dir) return
+  try {
+    const g = await api.createGroup(picked.dir)
+    await refreshGroups()
+    notify(`已新建分组：${g.name}`)
+    await pickGroup(g.id)
+  } catch (e) {
+    notify(String(e?.message || e))
+  }
+}
+
 async function openSession(sid) {
   if (sid === currentId.value) return
   // 预览窗口是会话内的东西，换会话就收起来，免得看着上一个会话的文件
@@ -362,11 +411,15 @@ async function removeSessionFrom(g, sid) {
 }
 
 async function removeSession(sid) {
-  const ok = await confirmDialog('删除这个会话？对话记录会被清空。', {
-    title: '删除会话',
-    confirmText: '删除'
-  })
-  if (!ok) return
+  try {
+    await ElMessageBox.confirm('这个会话的对话记录会被清空。', '删除会话', {
+      type: 'warning',
+      confirmButtonText: '删除',
+      cancelButtonText: '取消'
+    })
+  } catch {
+    return
+  }
   await api.deleteSession(currentGroupId.value, sid)
   // 该会话的未落库增量一并丢弃，否则定时器会把状态又建回来
   clearDelta(sid)
@@ -422,8 +475,8 @@ async function sendTo(sid, text, fromQueue = false) {
     return true
   } catch (e) {
     st.running = false
-    st.error = String(e?.message || e)
-    logFrontend('error', `sendRun 失败: ${st.error}`)
+    st.error = friendlyError(e?.message || e)
+    logFrontend('error', `sendRun 失败: ${e?.message || e}`)
     if (st.error.includes('模型')) notify('请先到「配置中心 → 模型配置」添加模型并填写 API Key')
     return false
   }
@@ -714,7 +767,8 @@ onMounted(async () => {
     }),
     onEvent('agent:CUSTOM', (p) => {
       if (!p.sessionId || p.source) return
-      // 自定义事件就两种：文件产出（CUSTOM(file)）与流故障兜底（CUSTOM(stream_error)）
+      // 自定义事件三种：文件产出（CUSTOM(file)）、流故障（CUSTOM(stream_error)）、
+      // 结束标记（CUSTOM(stream_end)，只告诉后端读者「不会再有事件了」，界面不用管）
       if (p.name === 'file') {
         const f = p.value || {}
         if (!f.path) return
@@ -735,8 +789,10 @@ onMounted(async () => {
       if (p.name !== 'stream_error') return
       flushDelta(p.sessionId)
       const st = ensureStream(p.sessionId)
-      st.error = p.value?.message || '调用失败'
-      logFrontend('error', `生成失败: ${st.error}`)
+      // 界面上只给一句人话；原始异常（可能是一整段英文 JSON）只进日志
+      const raw = p.value?.message || ''
+      st.error = friendlyError(raw)
+      logFrontend('error', `生成失败: ${raw || st.error}`)
       // 出错也要收尾并放行队列，否则剩下的消息永远发不出去
       finishTurn(p.sessionId)
     })
@@ -754,7 +810,6 @@ onMounted(async () => {
 onUnmounted(() => {
   unmounted = true
   offs.forEach((off) => typeof off === 'function' && off())
-  clearTimeout(toastTimer)
   // 缓冲区里的定时器必须清掉，否则组件卸载后仍会往已废弃的 streams 上写
   deltaBuf.forEach((b) => {
     if (b.timer) clearTimeout(b.timer)
@@ -767,25 +822,29 @@ onUnmounted(() => {
   <div class="app">
     <aside class="sidebar">
       <div class="side-head">
-        <span class="side-title">任务</span>
+        <BrandMark :size="24" />
+        <span class="side-title">JAgent</span>
       </div>
 
-      <!-- 唯一的一级入口：新建任务（未指定分组 → default） -->
-      <button class="primary new-task" @click="newSession(DEFAULT_GROUP_ID)">＋ 新建任务</button>
+      <div class="side-actions">
+        <el-button type="primary" class="full" @click="newSession(DEFAULT_GROUP_ID)">
+          新建任务
+        </el-button>
+        <el-button class="full" @click="createGroup">选择目录建分组</el-button>
+      </div>
 
       <!-- 分组树：分组 → 该组的一组对话；点对话看完整记录 -->
-      <div class="group-tree">
+      <el-scrollbar class="group-tree">
         <div v-for="g in groups" :key="g.id" class="group">
           <div class="group-head" @click="toggleGroup(g.id)">
             <span class="caret">{{ expanded[g.id] ? '▾' : '▸' }}</span>
-            <span class="group-name">{{ g.name }}</span>
-            <span v-if="g.id === DEFAULT_GROUP_ID" class="group-badge">默认</span>
-            <button
-              class="group-add ghost"
-              title="在此分组新建任务"
-              @click.stop="newSession(g.id)"
-            >＋</button>
+            <span class="group-name" :title="g.projectDir || g.name">{{ g.name }}</span>
+            <el-tag v-if="g.id === DEFAULT_GROUP_ID" size="small" class="group-badge">默认</el-tag>
+            <el-button text size="small" title="在此分组新建任务" @click.stop="newSession(g.id)">
+              ＋
+            </el-button>
           </div>
+
           <div v-if="expanded[g.id]" class="session-list">
             <div
               v-for="s in g.sessions"
@@ -796,41 +855,73 @@ onUnmounted(() => {
             >
               <span class="title">{{ s.title || '新会话' }}</span>
               <span v-if="streams[s.sessionId]?.running" class="dot" title="生成中"></span>
-              <button class="del ghost" title="删除" @click.stop="removeSessionFrom(g, s.sessionId)">×</button>
+              <el-button
+                text
+                size="small"
+                class="del"
+                title="删除"
+                @click.stop="removeSessionFrom(g, s.sessionId)"
+              >
+                ×
+              </el-button>
             </div>
             <div v-if="!g.sessions?.length" class="empty-tip">暂无对话</div>
           </div>
         </div>
-      </div>
+      </el-scrollbar>
     </aside>
 
     <main class="main">
       <header class="topbar">
         <div class="topbar-title">{{ currentSession?.title || '新任务' }}</div>
+
         <div class="topbar-meta">
-          <span class="ws-tag">{{ groups.find((g) => g.id === currentGroupId)?.name || '默认分组' }}</span>
-          <div class="menu-wrap">
-            <button class="ghost menu-btn" title="更多" @click="showMenu = !showMenu">⋯</button>
-            <div v-if="showMenu" class="menu-pop" @click="showMenu = false">
-              <button class="ghost full" :class="{ on: showRecords }" @click="toggleRecords">📒 分组记录</button>
-              <button class="ghost full" @click="openGroupDir">📂 打开分组目录</button>
-              <button class="ghost full" @click="emit('config')">⚙ 配置中心</button>
-              <button class="ghost full" @click="api.openLogDir()">📄 打开日志</button>
-              <button class="ghost full" @click="emit('logout')">退出登录</button>
-            </div>
-          </div>
+          <el-tag size="small" type="info" :title="currentGroup?.projectDir || ''">
+            {{ currentGroup?.name || '默认分组' }}
+          </el-tag>
+
+          <el-dropdown trigger="click" placement="bottom-end">
+            <el-button text class="menu-btn">⋯</el-button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item @click="toggleRecords">分组记录</el-dropdown-item>
+                <el-dropdown-item @click="openGroupDir">打开项目目录</el-dropdown-item>
+                <el-dropdown-item divided @click="emit('config')">配置中心</el-dropdown-item>
+                <el-dropdown-item @click="api.openLogDir()">打开日志</el-dropdown-item>
+                <el-dropdown-item divided @click="emit('logout')">退出登录</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
         </div>
       </header>
 
       <div class="body-row">
         <div class="chat-col">
-          <div v-if="currentStream?.running" class="status running">
-            <span class="spinner"></span> 正在生成…
-          </div>
-          <div v-else-if="currentStream?.error" class="status error">
-            <span>⚠ {{ currentStream.error }}</span>
-            <button class="ghost link" @click="api.openLogDir()">查看日志</button>
-          </div>
+          <el-alert
+            v-if="currentStream?.running"
+            type="info"
+            :closable="false"
+            class="status"
+            show-icon
+          >
+            <template #title>
+              <span class="status-text"><span class="spinner"></span>正在生成…</span>
+            </template>
+          </el-alert>
+          <el-alert
+            v-else-if="currentStream?.error"
+            type="error"
+            :closable="false"
+            class="status"
+            show-icon
+          >
+            <template #title>
+              <span class="status-text">
+                {{ currentStream.error }}
+                <el-button text size="small" @click="api.openLogDir()">查看日志</el-button>
+              </span>
+            </template>
+          </el-alert>
 
           <ChatPanel
             :group-id="currentGroupId"
@@ -858,47 +949,40 @@ onUnmounted(() => {
           />
         </div>
 
-        <!-- 右侧预览：并排的独立一列（不是浮层），滑出时聊天区让位，不遮任何东西 -->
         <FilePreviewDrawer :file="previewFile" @close="previewFile = null" @notify="notify" />
       </div>
     </main>
 
-    <aside v-if="showRecords" class="records">
-      <header class="records-head">
-        <span>分组记录</span>
-        <button class="ghost" @click="showRecords = false">×</button>
-      </header>
+    <!-- 分组记录：分组记忆 / 全局记忆 / 每日记录 -->
+    <el-drawer
+      v-model="showRecords"
+      title="分组记录"
+      direction="rtl"
+      size="420px"
+    >
       <div v-if="loadingRecords" class="records-loading">加载中…</div>
       <div v-else-if="!records" class="records-loading">暂无内容</div>
       <div v-else class="records-body">
-        <p class="records-path">{{ records.root }}</p>
+        <p class="records-path">{{ records.project }}</p>
 
-        <section class="records-sec">
-          <h4>MEMORY.md <span class="tag">分组长期记忆</span></h4>
-          <pre>{{ records.memory || '（还没有积累长期记忆）' }}</pre>
-        </section>
+        <el-divider content-position="left">分组记忆（只对这个项目生效）</el-divider>
+        <pre class="records-pre">{{ records.memory || '（还没有积累分组记忆）' }}</pre>
 
-        <section class="records-sec">
-          <h4>AGENTS.md <span class="tag">项目约定</span></h4>
-          <pre>{{ records.agents || '（无）' }}</pre>
-        </section>
+        <el-divider content-position="left">全局记忆（所有分组共用）</el-divider>
+        <pre class="records-pre">{{ records.globalMemory || '（还没有全局记忆）' }}</pre>
 
-        <section class="records-sec">
-          <h4>每日记录 <span class="tag">memory/</span></h4>
-          <template v-if="records.daily && records.daily.length">
-            <details v-for="d in records.daily" :key="d.date" class="daily">
-              <summary>{{ d.date }}</summary>
-              <pre>{{ d.content }}</pre>
-            </details>
-          </template>
-          <p v-else class="records-empty">（暂无按日记录）</p>
-        </section>
+        <el-divider content-position="left">项目约定 AGENTS.md</el-divider>
+        <pre class="records-pre">{{ records.agents || '（无）' }}</pre>
+
+        <el-divider content-position="left">每日记录</el-divider>
+        <el-collapse v-if="records.daily && records.daily.length">
+          <el-collapse-item v-for="d in records.daily" :key="d.date" :title="d.date" :name="d.date">
+            <pre class="records-pre">{{ d.content }}</pre>
+          </el-collapse-item>
+        </el-collapse>
+        <p v-else class="records-empty">（暂无按日记录）</p>
       </div>
-    </aside>
-
-    <transition name="fade">
-      <div v-if="toast" class="toast">{{ toast }}</div>
-    </transition>
+    </el-drawer>
   </div>
 </template>
 
@@ -908,48 +992,58 @@ onUnmounted(() => {
   height: 100%;
 }
 
+/* ---------- 侧栏 ---------- */
+
 .sidebar {
-  width: 240px;
-  flex: 0 0 240px;
+  width: 248px;
+  flex: 0 0 248px;
   display: flex;
   flex-direction: column;
   background: var(--panel);
   border-right: 1px solid var(--border);
-  padding: 14px 12px;
+  padding: 14px 12px 10px;
   gap: 12px;
 }
 
 .side-head {
   display: flex;
   align-items: center;
-  padding: 2px 4px 0;
+  gap: 8px;
+  padding: 0 2px;
 }
 
 .side-title {
   font-size: 15px;
-  font-weight: 600;
-  color: var(--text);
+  font-weight: 650;
+  letter-spacing: 0.2px;
 }
 
-.new-task {
-  width: 100%;
-}
-
-/* 分组树占满侧栏剩余高度，内部滚动 */
-.group-tree {
-  flex: 1;
-  overflow-y: auto;
+.side-actions {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  margin-top: 2px;
+  gap: 8px;
+}
+
+.side-actions .full {
+  width: 100%;
+  margin-left: 0;
+}
+
+/* 分组树占满剩余高度，内部由 el-scrollbar 滚 */
+.group-tree {
+  flex: 1;
+  min-height: 0;
+}
+
+.group {
+  margin-bottom: 10px;
 }
 
 .group-head {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 4px 6px;
+  padding: 3px 4px 3px 6px;
   cursor: pointer;
   color: var(--text-2);
   border-radius: 6px;
@@ -962,12 +1056,13 @@ onUnmounted(() => {
 .group-head .caret {
   font-size: 11px;
   width: 12px;
+  flex: none;
   color: var(--text-3);
 }
 
 .group-name {
   flex: 1;
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -975,31 +1070,14 @@ onUnmounted(() => {
 }
 
 .group-badge {
-  font-size: 10px;
-  color: var(--primary);
-  background: var(--primary-soft);
-  border-radius: 4px;
-  padding: 1px 4px;
-}
-
-.group-add {
-  padding: 0 5px;
-  font-size: 15px;
-  line-height: 1;
-  opacity: 0.5;
-}
-
-.group-head:hover .group-add {
-  opacity: 1;
-}
-
-.group .session-list {
-  margin-left: 10px;
-  border-left: 1px solid var(--border);
-  padding-left: 4px;
+  flex: none;
+  margin-right: 2px;
 }
 
 .session-list {
+  margin-left: 10px;
+  border-left: 1px solid var(--border);
+  padding-left: 4px;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -1008,8 +1086,8 @@ onUnmounted(() => {
 .session-item {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 8px 8px 8px 10px;
+  gap: 4px;
+  padding: 7px 4px 7px 10px;
   border-radius: 8px;
   cursor: pointer;
   color: var(--text-2);
@@ -1021,7 +1099,7 @@ onUnmounted(() => {
 
 .session-item.active {
   background: var(--primary-soft);
-  color: var(--primary);
+  color: var(--el-color-primary);
   font-weight: 600;
 }
 
@@ -1035,9 +1113,9 @@ onUnmounted(() => {
 
 .session-item .del {
   opacity: 0;
-  padding: 0 6px;
   font-size: 16px;
   line-height: 1;
+  padding: 0 6px;
 }
 
 .session-item:hover .del {
@@ -1047,8 +1125,9 @@ onUnmounted(() => {
 .dot {
   width: 7px;
   height: 7px;
+  flex: none;
   border-radius: 50%;
-  background: var(--primary);
+  background: var(--el-color-primary);
   animation: pulse 1.1s infinite ease-in-out;
 }
 
@@ -1066,47 +1145,16 @@ onUnmounted(() => {
   color: var(--text-3);
   font-size: 12px;
   text-align: center;
-  padding: 20px 0;
+  padding: 14px 0;
 }
 
-.sidebar-foot {
-  border-top: 1px solid var(--border);
-  padding-top: 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.full {
-  width: 100%;
-  text-align: left;
-}
-
-.full.on {
-  color: var(--primary);
-  background: rgba(47, 107, 255, 0.08);
-}
+/* ---------- 主区 ---------- */
 
 .main {
   flex: 1;
   display: flex;
   flex-direction: column;
   min-width: 0;
-}
-
-/* 聊天区 + 右侧预览并排。预览是独立一列而不是浮层：滑出时聊天区让位，不遮挡内容 */
-.body-row {
-  flex: 1;
-  display: flex;
-  min-height: 0;
-}
-
-.chat-col {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
 }
 
 .topbar {
@@ -1131,68 +1179,42 @@ onUnmounted(() => {
 .topbar-meta {
   display: flex;
   align-items: center;
-  gap: 10px;
-}
-
-.ws-tag {
-  font-size: 12px;
-  color: var(--text-2);
-  background: var(--panel-2);
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 3px 10px;
-}
-
-.menu-wrap {
-  position: relative;
+  gap: 8px;
 }
 
 .menu-btn {
-  font-size: 20px;
+  font-size: 18px;
   line-height: 1;
   padding: 4px 10px;
 }
 
-.menu-pop {
-  position: absolute;
-  top: 34px;
-  right: 0;
-  z-index: 30;
-  width: 180px;
+.body-row {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
+.chat-col {
+  flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 6px;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  box-shadow: var(--shadow);
+  min-width: 0;
+  min-height: 0;
 }
 
 .status {
-  display: flex;
+  border-radius: 0;
+  padding: 6px 20px;
+}
+
+.status :deep(.el-alert__content) {
+  padding: 0;
+}
+
+.status-text {
+  display: inline-flex;
   align-items: center;
-  gap: 10px;
-  padding: 8px 20px;
-  font-size: 12.5px;
-}
-
-.status.running {
-  color: var(--text-2);
-  background: #f2f6ff;
-  border-bottom: 1px solid #e2ebff;
-}
-
-.status.error {
-  color: var(--danger);
-  background: #fef1f1;
-  border-bottom: 1px solid #f8dcdc;
-  justify-content: space-between;
-}
-
-.status.error .link {
-  color: var(--danger);
-  text-decoration: underline;
+  gap: 8px;
   font-size: 12.5px;
 }
 
@@ -1201,7 +1223,7 @@ onUnmounted(() => {
   height: 10px;
   border-radius: 50%;
   border: 2px solid #c8d8ff;
-  border-top-color: var(--primary);
+  border-top-color: var(--el-color-primary);
   animation: spin 0.8s linear infinite;
 }
 
@@ -1211,73 +1233,25 @@ onUnmounted(() => {
   }
 }
 
-.records {
-  width: 380px;
-  flex: 0 0 380px;
-  background: var(--panel);
-  border-left: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
-}
-
-.records-head {
-  height: 52px;
-  flex: 0 0 52px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 16px;
-  border-bottom: 1px solid var(--border);
-  font-weight: 600;
-  font-size: 13.5px;
-}
+/* ---------- 分组记录 ---------- */
 
 .records-loading,
 .records-empty {
-  padding: 20px;
   font-size: 12.5px;
   color: var(--text-3);
-}
-
-.records-body {
-  flex: 1;
-  overflow-y: auto;
-  padding: 14px 16px 24px;
 }
 
 .records-path {
   font-size: 11px;
   color: var(--text-3);
   word-break: break-all;
-  margin: 0 0 14px;
+  margin: 0 0 6px;
+  font-family: Consolas, monospace;
 }
 
-.records-sec {
-  margin-bottom: 18px;
-}
-
-.records-sec h4 {
-  margin: 0 0 8px;
-  font-size: 12.5px;
-  font-weight: 600;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.tag {
-  font-size: 10.5px;
-  font-weight: 400;
-  color: var(--text-3);
-  background: var(--panel-2);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  padding: 1px 5px;
-}
-
-.records-sec pre {
+.records-pre {
   margin: 0;
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.65;
   color: var(--text-2);
   background: var(--panel-2);
@@ -1286,41 +1260,8 @@ onUnmounted(() => {
   padding: 10px;
   white-space: pre-wrap;
   word-break: break-word;
-  max-height: 320px;
+  max-height: 300px;
   overflow-y: auto;
   font-family: Consolas, monospace;
-}
-
-.daily {
-  margin-bottom: 6px;
-}
-
-.daily summary {
-  cursor: pointer;
-  font-size: 12px;
-  color: var(--text-2);
-  padding: 4px 0;
-}
-
-.toast {
-  position: fixed;
-  left: 50%;
-  bottom: 28px;
-  transform: translateX(-50%);
-  background: rgba(31, 35, 41, 0.9);
-  color: #fff;
-  font-size: 13px;
-  padding: 9px 16px;
-  border-radius: 8px;
-}
-
-.fade-enter-active,
-.fade-leave-active {
-  transition: opacity 0.2s;
-}
-
-.fade-enter-from,
-.fade-leave-to {
-  opacity: 0;
 }
 </style>

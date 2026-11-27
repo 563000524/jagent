@@ -92,9 +92,11 @@ public class ChatService {
         groupId = groups.resolve(userId, groupId);
         Prepared p = prepare(groupId, userId, sessionId, text, modelId);
         String realId = p.sessionId();
+        // 一次问答两条记录、两个 threadId：提问一条、回答一条（见 flow.txt 的追加顺序）
+        String askThreadId = newThreadId();
         String threadId = newThreadId();
-        AppLog.info("受理 run: group=%s user=%s session=%s thread=%s model=%s text长度=%d",
-                groupId, userId, realId, threadId, p.modelId(), text.length());
+        AppLog.info("受理 run: group=%s user=%s session=%s ask=%s answer=%s model=%s text长度=%d",
+                groupId, userId, realId, askThreadId, threadId, p.modelId(), text.length());
 
         // 同一会话若在生成中，先中断
         stopIfRunning(groupId, userId, realId);
@@ -104,6 +106,9 @@ public class ChatService {
         // 登记「本轮属于哪个分组、哪个 threadId」：交付文件时只有 (userId, sessionId)，靠这条查回来
         artifacts.beginRun(userId, groupId, realId, threadId);
 
+        // 记忆（全局 + 分组）是构建期拼进系统提示词的：先看它有没有改过，
+        // 改过就把旧实例丢掉，下面 agentFor 会带着新记忆重建
+        agents.refreshIfMemoryChanged(userId, groupId);
         HarnessAgent agent = agents.agentFor(userId, groupId, p.modelId());
         // 存量会话落盘的旧授权规则要现场迁移成「全放行」（落盘状态优先于构建配置）
         agents.ensurePermissionContext(agent, userId, realId);
@@ -112,7 +117,12 @@ public class ChatService {
                 "groupId", groupId,
                 "modelId", p.modelId() == null ? "" : p.modelId());
 
+        // 提问先落一条自己的记录（自己的 threadId，一个文件，写完就结束），
+        // 再开回答的事件流；两者都往会话流水 flow.txt 追加一行，顺序即对话顺序。
+        streams.userMessage(userId, groupId, realId, askThreadId, text);
         streams.begin(userId, groupId, realId, threadId);
+        streams.appendFlow(userId, groupId, realId, askThreadId, "user");
+        streams.appendFlow(userId, groupId, realId, threadId, "assistant");
         launch(groupId, userId, realId, threadId, key, start,
                 AgentRunner.start(agent, realId, text, userId, extra));
         return new RunHandle(realId, threadId);

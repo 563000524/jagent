@@ -31,7 +31,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * {@code deliver_artifact} 内置工具，模型产出成品后调用它，harness 先把文件读成字节再交过来。
  *
  * <p><b>没有索引文件</b>：哪个文件属于哪一轮，直接由落盘路径的 threadId 层和事件流本身表达。
- * 查历史时读那一轮的事件流（{@link ThreadStreamStore#filesByRound}）即可，
+ * 查历史时按 {@code flow.txt} 找到那一轮的 threadId、再读它的事件流即可，
  * 不需要再维护一份「id → 路径」的清单 —— 那份清单本来就是事件流的副本。
  *
  * <p><b>为什么存副本而不是引用原文件</b>：原文件可能被后续 {@code edit_file} 改掉、
@@ -52,14 +52,21 @@ public class ArtifactService implements ArtifactDeliveryTarget {
 
     @Autowired
     private ThreadStreamStore streams;
+    @Autowired
+    private com.fastagent.service.biz.group.GroupService groupService;
 
     /** key = userId/sessionId -> 本轮归属 */
     private final Map<String, Run> runs = new ConcurrentHashMap<>();
     /** key = userId/sessionId/toolCallId -> 正在拼的参数（工具参数是逐字推来的） */
     private final Map<String, Pending> pending = new ConcurrentHashMap<>();
 
-    /** 一次运行期的归属：这一轮属于哪个分组、哪个 threadId */
-    private record Run(String groupId, String threadId) {
+    /**
+     * 一次运行期的归属：这一轮属于哪个分组、哪个 threadId，以及<b>项目目录</b>。
+     *
+     * <p>项目目录在这里算一次就够了 —— 相对路径要按它解析，而每张文件卡片都去查一遍
+     * 分组登记（读文件 + 加锁）不值当。
+     */
+    private record Run(String groupId, String threadId, String projectDir) {
     }
 
     /** 一次工具调用的中间态：工具名 + 累积的参数 JSON */
@@ -124,7 +131,7 @@ public class ArtifactService implements ArtifactDeliveryTarget {
             case "edit_file" -> "edit";
             default -> "read";
         };
-        Path resolved = resolve(UserPaths.of(userId).workspaceDir(), userId, path);
+        Path resolved = resolve(currentProjectDir(userId, sessionId), userId, path);
         if (resolved == null) {
             AppLog.info("文件路径未解析到真实文件（已忽略）: session=%s action=%s path=%s",
                     sessionId, action, path);
@@ -163,7 +170,7 @@ public class ArtifactService implements ArtifactDeliveryTarget {
         if (userId == null || sessionId == null || threadId == null) {
             return;
         }
-        runs.put(key(userId, sessionId), new Run(groupId, threadId));
+        runs.put(key(userId, sessionId), new Run(groupId, threadId, projectDirOfGroup(userId, groupId)));
     }
 
     /** 一轮结束，摘掉登记与没走完的工具参数（例如生成被中断），避免无限增长 */
@@ -300,17 +307,45 @@ public class ArtifactService implements ArtifactDeliveryTarget {
         return userId + "/" + sessionId;
     }
 
+    /**
+     * 本轮所属分组的项目目录；查不到（例如这一轮的登记已经摘掉）回落用户数据根。
+     *
+     * <p>相对路径是相对<b>项目目录</b>的：agent 的 cwd 就是那里，{@code write_file}
+     * 传 {@code src/Main.java} 落到 {@code <项目>/src/Main.java}，不是落在 .jagent 里。
+     */
+    private Path currentProjectDir(String userId, String sessionId) {
+        Run run = runs.get(key(userId, sessionId));
+        if (run == null || run.projectDir() == null) {
+            return UserPaths.of(userId).root();
+        }
+        return Path.of(run.projectDir());
+    }
+
+    private String projectDirOfGroup(String userId, String groupId) {
+        try {
+            return groupService.projectDir(userId, groupService.require(userId, groupId)).toString();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     // ---------- 路径解析 ----------
 
     /**
-     * 把模型给的路径解析成真实文件。
+     * 把模型给的路径解析成真实文件，<b>返回绝对路径</b>。
      *
-     * <p>绝对路径直接用；相对路径依次试「数据根 / 数据根下与自己同名的目录 / workspace」。
-     * 命中后还要确认它确实在数据根之内 —— 模型理论上可能给出 {@code ..} 之类的路径。
+     * <p>绝对路径直接用，<b>不限制在数据根之内</b>：agent 改动的是用户自己的项目文件，
+     * 可能分布在任何目录，甚至不在 {@code ~/.jagent} 下。
+     * 相对路径是相对<b>项目目录</b>的（agent 的 cwd 就是那里），再依次试
+     * 「项目目录 / 项目目录下与 userId 同名的子目录 / 项目里的 .jagent」，命中即止。
+     *
+     * <p>为什么必须存绝对路径：卡片和「另存为」拿到的就是这个字符串，相对路径一旦离开
+     * 当时的 cwd 就不成立；而事件流是历史回看的唯一来源，不能依赖读取时的工作目录。
+     *
+     * @param project 分组的项目目录（不是 .jagent，也不是 ~/.jagent）
      */
-    private static Path resolve(Path ws, String userId, String rawPath) {
-        Path project = ws.getParent();
-        Path agentDir = ws.resolve(UserPaths.of(userId).userId());
+    private static Path resolve(Path project, String userId, String rawPath) {
+        Path agentDir = project.resolve(com.fastagent.constant.AppConstants.PROJECT_AGENT_DIR);
         java.util.List<Path> candidates = new java.util.ArrayList<>();
         Path raw;
         try {
@@ -323,36 +358,28 @@ public class ArtifactService implements ArtifactDeliveryTarget {
         } else {
             candidates.add(project.resolve(raw));
             candidates.add(project.resolve(userId).resolve(raw));
+            candidates.add(agentDir.resolve(userId).resolve(raw));
             candidates.add(agentDir.resolve(raw));
         }
+        // AgentState 落在 AgentScope 工作空间里（~/.jagent/.agentscope/.state/<uid>），不是项目目录
+        Path stateDir = UserPaths.workspaceRoot().resolve(".state")
+                .toAbsolutePath().normalize();
         for (Path c : candidates) {
             try {
                 if (!Files.isRegularFile(c)) {
                     continue;
                 }
-                Path real = c.toRealPath();
-                if (!real.startsWith(safeReal(project))) {
-                    AppLog.warn("文件路径超出数据根，已忽略: %s", real);
-                    continue;
-                }
+                Path abs = c.toAbsolutePath().normalize();
                 // .state 是自己的会话状态文件，不该出现在卡片上
-                if (real.startsWith(safeReal(ws.resolve(".state")))) {
+                if (abs.startsWith(stateDir)) {
                     continue;
                 }
-                return real;
+                return abs;
             } catch (Exception ignored) {
                 // 候选不可用就试下一个
             }
         }
         return null;
-    }
-
-    private static Path safeReal(Path p) {
-        try {
-            return p.toRealPath();
-        } catch (Exception e) {
-            return p.toAbsolutePath().normalize();
-        }
     }
 
     // ---------- 小工具 ----------

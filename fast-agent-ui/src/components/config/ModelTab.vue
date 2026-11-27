@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '../../api/bridge'
-import { confirmDialog } from '../../utils/confirm'
 
 const emit = defineEmits(['dirty'])
 
@@ -17,10 +17,8 @@ const modelsPath = ref('')
 const presets = ref({})
 const loading = ref(true)
 const busy = ref(false)
-const error = ref('')
-const notice = ref('')
 
-/** 编辑器：open=false 时表示不在编辑 */
+/** 编辑器：editing=false 时关闭 */
 const editing = ref(false)
 const isNew = ref(false)
 const form = reactive({
@@ -40,7 +38,6 @@ const presetList = computed(() =>
 
 async function load() {
   loading.value = true
-  error.value = ''
   try {
     const r = await api.listModels()
     models.value = r.models || []
@@ -48,7 +45,7 @@ async function load() {
     modelsPath.value = r.modelsPath || ''
     presets.value = r.presets || {}
   } catch (e) {
-    error.value = String(e?.message || e)
+    ElMessage.error(String(e?.message || e))
   } finally {
     loading.value = false
   }
@@ -105,14 +102,12 @@ function applyPreset(key) {
 }
 
 async function save() {
-  error.value = ''
-  notice.value = ''
   if (!form.id || !form.id.trim()) {
-    error.value = '模型名不能为空'
+    ElMessage.warning('模型名不能为空')
     return
   }
   if (!form.url || !form.url.trim()) {
-    error.value = '接口地址不能为空'
+    ElMessage.warning('接口地址不能为空')
     return
   }
   busy.value = true
@@ -126,9 +121,9 @@ async function save() {
     originalId.value = ''
     emit('dirty', false)
     await load()
-    notice.value = wasNew ? '模型已新增' : renamed ? '已保存（模型名已修改）' : '模型已保存'
+    ElMessage.success(wasNew ? '模型已新增' : renamed ? '已保存（模型名已修改）' : '模型已保存')
   } catch (e) {
-    error.value = String(e?.message || e)
+    ElMessage.error(String(e?.message || e))
   } finally {
     busy.value = false
   }
@@ -136,13 +131,12 @@ async function save() {
 
 async function activate(id) {
   busy.value = true
-  error.value = ''
   try {
     await api.activateModel(id)
     await load()
-    notice.value = '已设为默认模型（新会话默认用它）'
+    ElMessage.success('已设为默认模型（新会话默认用它）')
   } catch (e) {
-    error.value = String(e?.message || e)
+    ElMessage.error(String(e?.message || e))
   } finally {
     busy.value = false
   }
@@ -156,36 +150,35 @@ async function move(index, delta) {
   const [moved] = ids.splice(index, 1)
   ids.splice(target, 0, moved)
   busy.value = true
-  error.value = ''
-  notice.value = ''
   try {
     const r = await api.reorderModels(ids)
     models.value = r.models || []
     activeId.value = r.activeId || ''
-    notice.value = '优先级已调整'
   } catch (e) {
-    error.value = String(e?.message || e)
+    ElMessage.error(String(e?.message || e))
   } finally {
     busy.value = false
   }
 }
 
 async function remove(m) {
-  const ok = await confirmDialog(`确定删除模型「${m.name || m.id}」吗？`, {
-    title: '删除模型',
-    detail: m.id,
-    confirmText: '删除'
-  })
-  if (!ok) return
+  try {
+    await ElMessageBox.confirm(`确定删除模型「${m.name || m.id}」吗？`, '删除模型', {
+      confirmButtonText: '删除',
+      cancelButtonText: '取消',
+      type: 'warning'
+    })
+  } catch {
+    return
+  }
   busy.value = true
-  error.value = ''
   try {
     const r = await api.deleteModel(m.id)
     models.value = r.models || []
     activeId.value = r.activeId || ''
-    notice.value = '已删除'
+    ElMessage.success('已删除')
   } catch (e) {
-    error.value = String(e?.message || e)
+    ElMessage.error(String(e?.message || e))
   } finally {
     busy.value = false
   }
@@ -195,7 +188,7 @@ async function openDir() {
   try {
     await api.openDir('models')
   } catch (e) {
-    error.value = String(e?.message || e)
+    ElMessage.error(String(e?.message || e))
   }
 }
 
@@ -207,133 +200,170 @@ onMounted(load)
     <div class="bar">
       <div class="path">
         配置文件：<code>{{ modelsPath }}</code>
-        <button class="link" @click="openDir">打开目录</button>
+        <el-button text size="small" @click="openDir">打开目录</el-button>
       </div>
-      <button class="primary" :disabled="busy || editing" @click="openNew">新增模型</button>
+      <el-button type="primary" :disabled="busy || editing" @click="openNew">新增模型</el-button>
     </div>
 
-    <p v-if="!loading && models.length" class="order-tip">
-      顺序即优先级：标 <b>●</b> 的是<b>默认模型</b>（新会话默认用它）；它被删掉或没配 Key 时，
-      按顺序取下一个可用的。对话时可以临时换模型 —— 会记在该会话上，下次进入自动恢复。
-    </p>
+    <el-alert v-if="!loading && models.length" type="info" :closable="false" class="tip">
+      <template #title>
+        标 <b>●</b> 的是<b>默认模型</b>（新会话默认用它），被删或没配 Key 时按顺序取下一个可用的。
+        <b>预设</b>来自 <code>application.yml</code>，随应用发布、界面只读；<b>自定义</b>写在
+        <code>models.json</code>，可增删改，顺序即优先级。
+      </template>
+    </el-alert>
 
-    <div v-if="loading" class="hint">加载中…</div>
-    <div v-else-if="!models.length" class="hint">
-      还没有配置模型。点「新增模型」添加一条，填好接口地址与 API Key 即可开始对话。
-    </div>
+    <el-empty v-if="!loading && !models.length" description="还没有可用模型，点「新增模型」添加一条" />
 
-    <table v-else class="list">
-      <thead>
-        <tr>
-          <th style="width: 48px">默认</th>
-          <th style="width: 62px">优先级</th>
-          <th>名称</th>
-          <th>模型名</th>
-          <th>厂商</th>
-          <th style="width: 80px">Key</th>
-          <th style="width: 126px"></th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr v-for="(m, i) in models" :key="m.id" :class="{ on: m.active }">
-          <td>
-            <span v-if="m.active" class="dot" title="默认模型：新会话用它">●</span>
-            <button v-else class="link" :disabled="busy" @click="activate(m.id)" title="设为默认模型">○</button>
-          </td>
-          <td class="order">
-            <button class="link" :disabled="busy || i === 0" title="上移（优先级更高）" @click="move(i, -1)">
+    <el-table
+      v-else
+      v-loading="loading"
+      :data="models"
+      size="small"
+      :row-class-name="({ row }) => (row.active ? 'row-on' : '')"
+    >
+      <el-table-column label="默认" width="62" align="center">
+        <template #default="{ row }">
+          <el-button v-if="!row.active" text size="small" :disabled="busy" @click="activate(row.id)">
+            ○
+          </el-button>
+          <span v-else class="dot" title="默认模型：新会话用它">●</span>
+        </template>
+      </el-table-column>
+
+      <el-table-column label="优先级" width="86" align="center">
+        <template #default="{ row, $index }">
+          <template v-if="!row.preset">
+            <el-button
+              text
+              size="small"
+              :disabled="busy || $index === 0"
+              title="上移"
+              @click="move($index, -1)"
+            >
               ↑
-            </button>
-            <button
-              class="link"
-              :disabled="busy || i === models.length - 1"
+            </el-button>
+            <el-button
+              text
+              size="small"
+              :disabled="busy || $index === models.length - 1"
               title="下移"
-              @click="move(i, 1)"
+              @click="move($index, 1)"
             >
               ↓
-            </button>
-          </td>
-          <td>
-            <div class="nm">{{ m.name || m.id }}</div>
-            <div class="url">{{ m.url }}</div>
-          </td>
-          <td class="mono">{{ m.id }}</td>
-          <td>{{ m.vendor }}</td>
-          <td>
-            <span :class="m.hasApiKey ? 'ok' : 'bad'">{{ m.hasApiKey ? '已配置' : '未配置' }}</span>
-          </td>
-          <td class="ops">
-            <button class="link" :disabled="busy || editing" @click="openEdit(m)">编辑</button>
-            <button class="link danger" :disabled="busy" @click="remove(m)">删除</button>
-          </td>
-        </tr>
-      </tbody>
-    </table>
+            </el-button>
+          </template>
+          <span v-else class="dim" title="预设的顺序由配置文件决定">—</span>
+        </template>
+      </el-table-column>
+
+      <el-table-column label="名称" min-width="200">
+        <template #default="{ row }">
+          <div class="nm">
+            {{ row.name || row.id }}
+            <el-tag v-if="row.preset" size="small" class="tag">预设</el-tag>
+          </div>
+          <div class="url">{{ row.url }}</div>
+        </template>
+      </el-table-column>
+
+      <el-table-column prop="id" label="模型名" min-width="170">
+        <template #default="{ row }"><span class="mono">{{ row.id }}</span></template>
+      </el-table-column>
+
+      <el-table-column prop="vendor" label="厂商" width="120" />
+
+      <el-table-column label="Key" width="86" align="center">
+        <template #default="{ row }">
+          <el-tag :type="row.hasApiKey ? 'success' : 'danger'" size="small">
+            {{ row.hasApiKey ? '已配置' : '未配置' }}
+          </el-tag>
+        </template>
+      </el-table-column>
+
+      <el-table-column label="" width="120" align="right">
+        <template #default="{ row }">
+          <template v-if="!row.preset">
+            <el-button text size="small" :disabled="busy || editing" @click="openEdit(row)">编辑</el-button>
+            <el-button text size="small" type="danger" :disabled="busy" @click="remove(row)">删除</el-button>
+          </template>
+          <span v-else class="dim" title="预设写在 application.yml 里，界面只读">配置文件</span>
+        </template>
+      </el-table-column>
+    </el-table>
 
     <!-- 编辑器 -->
-    <div v-if="editing" class="editor">
-      <div class="editor-title">{{ isNew ? '新增模型' : '编辑模型' }}</div>
+    <el-dialog
+      v-model="editing"
+      :title="isNew ? '新增模型' : '编辑模型'"
+      width="560px"
+      append-to-body
+      @closed="emit('dirty', false)"
+    >
+      <el-form label-position="top">
+        <el-form-item label="供应商预设">
+          <el-select :model-value="''" placeholder="选择后自动填入地址与模型名" @change="applyPreset">
+            <el-option
+              v-for="p in presetList"
+              :key="p.key"
+              :label="`${p.vendor} — ${p.model}`"
+              :value="p.key"
+            />
+          </el-select>
+        </el-form-item>
 
-      <label class="field">
-        <span class="label">供应商预设</span>
-        <select :value="''" @change="applyPreset($event.target.value)">
-          <option value="">（选择后自动填入地址与模型名）</option>
-          <option v-for="p in presetList" :key="p.key" :value="p.key">
-            {{ p.vendor }} — {{ p.model }}
-          </option>
-        </select>
-      </label>
+        <el-row :gutter="12">
+          <el-col :span="12">
+            <el-form-item label="模型名（同时作为 model 参数）">
+              <el-input v-model="form.id" placeholder="deepseek-ai/DeepSeek-V4-Flash" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="显示名称">
+              <el-input v-model="form.name" placeholder="留空则用模型名" />
+            </el-form-item>
+          </el-col>
+        </el-row>
 
-      <div class="grid">
-        <label class="field">
-          <span class="label">模型名（同时作为接口的 model 参数）</span>
-          <input v-model="form.id" placeholder="deepseek-ai/DeepSeek-V4-Flash" />
-        </label>
-        <label class="field">
-          <span class="label">显示名称</span>
-          <input v-model="form.name" placeholder="留空则用模型名" />
-        </label>
-      </div>
+        <el-form-item label="接口地址（完整路径）">
+          <el-input v-model="form.url" placeholder="https://api.siliconflow.cn/v1/chat/completions" />
+          <div class="tip">填到 /chat/completions；只填到 /v1 也可以，程序会补全默认路径</div>
+        </el-form-item>
 
-      <label class="field">
-        <span class="label">接口地址（完整路径）</span>
-        <input v-model="form.url" placeholder="https://api.siliconflow.cn/v1/chat/completions" />
-        <span class="tip">填到 /chat/completions；只填到 /v1 也可以，程序会补全默认路径</span>
-      </label>
+        <el-row :gutter="12">
+          <el-col :span="12">
+            <el-form-item label="厂商">
+              <el-input v-model="form.vendor" placeholder="Custom" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="API Key">
+              <el-input
+                v-model="form.apiKey"
+                type="password"
+                show-password
+                :placeholder="isNew ? 'sk-...' : '留空则不修改已保存的 Key'"
+              />
+            </el-form-item>
+          </el-col>
+        </el-row>
 
-      <div class="grid">
-        <label class="field">
-          <span class="label">厂商</span>
-          <input v-model="form.vendor" placeholder="Custom" />
-        </label>
-        <label class="field">
-          <span class="label">API Key</span>
-          <input
-            v-model="form.apiKey"
-            type="password"
-            :placeholder="isNew ? 'sk-...' : '留空则不修改已保存的 Key'"
-          />
-        </label>
-      </div>
+        <el-form-item label="能力">
+          <el-checkbox v-model="form.supportsToolCall">支持工具调用</el-checkbox>
+          <el-checkbox v-model="form.supportsImages">支持图片输入</el-checkbox>
+          <el-checkbox v-model="form.supportsReasoning">支持推理过程</el-checkbox>
+        </el-form-item>
+      </el-form>
 
-      <div class="switches">
-        <label><input v-model="form.supportsToolCall" type="checkbox" /> 支持工具调用</label>
-        <label><input v-model="form.supportsImages" type="checkbox" /> 支持图片输入</label>
-        <label><input v-model="form.supportsReasoning" type="checkbox" /> 支持推理过程</label>
-      </div>
-
-      <div class="editor-foot">
-        <button @click="cancelEdit">取消</button>
-        <button class="primary" :disabled="busy" @click="save">{{ busy ? '保存中…' : '保存' }}</button>
-      </div>
-    </div>
-
-    <div v-if="notice" class="notice">{{ notice }}</div>
-    <div v-if="error" class="error">⚠ {{ error }}</div>
+      <template #footer>
+        <el-button @click="cancelEdit">取消</el-button>
+        <el-button type="primary" :loading="busy" @click="save">保存</el-button>
+      </template>
+    </el-dialog>
 
     <p class="foot-tip">
-      模型按「一条记录 = 一个可用模型」维护，保存后写入 <code>models.json</code>，
-      与 WorkBuddy 的同名文件结构一致，可以互相替换。列表顺序即优先级，会按顺序写进文件。
+      一条记录 = 一个可用模型，保存后写入 <code>models.json</code>（与 WorkBuddy 同结构，可互换）。
+      列表顺序即优先级。
     </p>
   </div>
 </template>
@@ -359,63 +389,31 @@ onMounted(load)
 }
 
 .path code,
+.tip code,
 .foot-tip code {
   background: var(--panel-2);
   padding: 1px 4px;
   border-radius: 3px;
 }
 
-.hint {
-  padding: 18px 4px;
-  color: var(--text-3);
-  font-size: 13px;
-}
-
-.order-tip {
-  margin: 0;
+.tip {
   font-size: 11.5px;
-  line-height: 1.75;
-  color: var(--text-3);
-  background: var(--panel-2);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 9px 12px;
+  line-height: 1.7;
 }
 
-.order-tip b {
+.tip :deep(.el-alert__title) {
+  font-size: 11.5px;
+  line-height: 1.7;
   color: var(--text-2);
 }
 
-.order {
-  white-space: nowrap;
+.tag {
+  margin-left: 6px;
 }
 
-.order .link {
-  padding: 2px 3px;
-}
-
-.list {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 12.5px;
-}
-
-.list th {
-  text-align: left;
-  font-weight: 500;
+.dim {
   color: var(--text-3);
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--border);
-}
-
-.list td {
-  padding: 8px;
-  border-bottom: 1px solid var(--border);
-  vertical-align: middle;
-}
-
-.list tr.on {
-  background: rgba(64, 128, 255, 0.06);
+  font-size: 11.5px;
 }
 
 .nm {
@@ -434,103 +432,11 @@ onMounted(load)
 }
 
 .dot {
-  color: var(--primary);
+  color: var(--el-color-primary);
 }
 
-.ok {
-  color: var(--text-2);
-}
-
-.bad {
-  color: var(--danger);
-}
-
-.ops {
-  text-align: right;
-  white-space: nowrap;
-}
-
-.link {
-  border: none;
-  background: none;
-  color: var(--primary);
-  cursor: pointer;
-  font-size: 12px;
-  padding: 2px 4px;
-}
-
-.link.danger {
-  color: var(--danger);
-}
-
-.link:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
-.editor {
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 14px;
-  background: var(--panel-2);
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.editor-title {
-  font-weight: 600;
-  font-size: 13px;
-}
-
-.grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
-}
-
-.field {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.label {
-  font-size: 12px;
-  color: var(--text-2);
-}
-
-.tip {
-  font-size: 11px;
-  color: var(--text-3);
-}
-
-.switches {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px;
-  font-size: 12.5px;
-  color: var(--text-2);
-}
-
-.switches input {
-  width: auto;
-}
-
-.editor-foot {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-.notice {
-  font-size: 12.5px;
-  color: var(--primary);
-}
-
-.error {
-  font-size: 12.5px;
-  color: var(--danger);
+.wrap :deep(.row-on) {
+  background: rgba(47, 107, 255, 0.06);
 }
 
 .foot-tip {

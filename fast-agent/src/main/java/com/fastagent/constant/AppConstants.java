@@ -18,12 +18,25 @@ public final class AppConstants {
 
     /** 用户数据根：{@code ~/.jagent/} */
     public static final String DATA_DIR = ".jagent";
-    /** AgentScope 数据空间（按用户隔离）：{@code ~/.jagent/<userId>/workspace/} */
-    public static final String WORKSPACE_DIR = "workspace";
     /** 分组数据根：{@code ~/.jagent/<userId>/group/} */
     public static final String GROUP_DIR = "group";
     /** 分组内的交付文件目录 */
     public static final String DOWNLOADS_DIR = "downloads";
+    /** 没有绑定项目目录的默认分组，回落到 {@code ~/.jagent/<userId>/projects/default/} */
+    public static final String PROJECTS_DIR = "projects";
+    /** 分组绑定的项目目录里的数据目录名：{@code <项目>/.jagent/}（只放分组记忆） */
+    public static final String PROJECT_AGENT_DIR = ".jagent";
+    /**
+     * AgentScope 自己的工作空间根：{@code ~/.jagent/.agentscope/}，与各 {@code <userId>/} 目录同级。
+     *
+     * <p>框架会在其下按 userId 再分一层（{@code .agentscope/<userId>/}），所以多用户共用同一个根、
+     * 互不可见。技能、工具白名单、AgentState、transcript、每日记忆都由框架在这里维护，
+     * 跟用户的项目目录无关，不该混进分组的数据空间 {@code <项目>/.jagent/}。
+     *
+     * <p>名字带点、且与框架默认根同名（{@code ~/.agentscope}），一眼能看出「这块归框架管，
+     * 别手改」；我们只是把它收进数据根下，避免散到用户家目录。
+     */
+    public static final String AGENTSCOPE_DIR = ".agentscope";
     /** 按天归档的日志目录 */
     public static final String LOGS_DIR = "logs";
 
@@ -32,17 +45,21 @@ public final class AppConstants {
     public static final String MODELS_FILE = "models.json";
     public static final String CONFIG_FILE = "config.yaml";
     public static final String GROUP_FILE = "group.json";
-    /** 历史登记表（迁移用，不是当前格式） */
-    public static final String LEGACY_WORKSPACES_FILE = "workspaces.json";
-    /** 历史登记表（迁移用，不是当前格式） */
-    public static final String LEGACY_WORKSPACE_FILE = "workspace.json";
     public static final String SESSIONS_FILE = "sessions.json";
+    /**
+     * 会话目录里的流水索引（{@code group/<gid>/<sid>/flow.txt}）：一行一条
+     * {@code {"threadId","kind","createdAt"}}，提问与回答各占一行，按 append 顺序即对话顺序。
+     */
+    public static final String FLOW_FILE = "flow.txt";
     public static final String AGENTS_MD = "AGENTS.md";
     public static final String MEMORY_MD = "MEMORY.md";
     public static final String LOG_FILE = "fast-agent.log";
     public static final String SATOKEN_FILE = "satoken-sessions.json";
-    /** 一次提问的消息流结束标记 */
-    public static final String DONE_SUFFIX = ".done";
+    /**
+     * 一次提问的结束事件名：作为该轮事件流的<b>最后一行</b>写入，
+     * 读者看到它就收尾（不另建 {@code .done} 旁挂文件）。
+     */
+    public static final String STREAM_END = "stream_end";
 
     // ---------- 业务标识 ----------
 
@@ -51,8 +68,6 @@ public final class AppConstants {
     public static final String DEFAULT_GROUP_NAME = "默认分组";
     /** transcript 的 tenant，同时是 workspace 内的目录名 */
     public static final String TRANSCRIPT_TENANT = "agents";
-    /** 压缩摘要伪装成用户消息时用的 name，界面据此改成提示条 */
-    public static final String COMPACTION_SUMMARY = "__compaction_summary__";
     /** HttpServletRequest 上挂登录用户 id 的 attribute key */
     public static final String ATTR_USER = "fastagent.userId";
 

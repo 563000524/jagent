@@ -99,9 +99,16 @@ public class ModelsController {
     }
 
     private ModelsView view(String userId) {
-        List<ModelView> list = modelsService.list(userId).stream().map(ModelView::of).toList();
         ModelEntry active = modelsService.active(userId);
-        return ModelsView.of(list, active == null ? null : active.getId(),
+        String activeId = active == null ? null : active.getId();
+        java.util.Set<String> presetIds = modelsService.presets().stream()
+                .map(ModelEntry::getId)
+                .collect(java.util.stream.Collectors.toSet());
+        List<ModelView> list = modelsService.list(userId).stream()
+                .map((e) -> ModelView.of(e, presetIds.contains(e.getId()),
+                        e.getId() != null && e.getId().equals(activeId)))
+                .toList();
+        return ModelsView.of(list, activeId,
                 UserPaths.of(userId).modelsFile().toString(),
                 new LinkedHashMap<>(com.fastagent.entity.config.AppConfig.presets()));
     }

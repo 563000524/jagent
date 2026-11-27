@@ -84,24 +84,26 @@ onUnmounted(() => window.removeEventListener('keydown', onKey))
           <div class="name" :title="file.name">{{ file.name }}</div>
           <div class="sub">{{ fmtSize(file.size) }}</div>
         </div>
-        <button class="icon-btn" title="关闭（Esc）" @click="emit('close')">×</button>
+        <el-button text class="icon-btn" title="关闭（Esc）" @click="emit('close')">×</el-button>
       </header>
 
       <div class="acts">
-        <button class="ghost" :disabled="!!busy" @click="act('save')">
-          {{ busy === 'save' ? '…' : '另存为' }}
-        </button>
-        <button class="ghost" :disabled="!!busy" @click="act('open')">打开</button>
-        <button class="ghost" :disabled="!!busy" @click="act('reveal')">所在文件夹</button>
-        <button
+        <el-button size="small" :loading="busy === 'save'" :disabled="!!busy" @click="act('save')">
+          另存为
+        </el-button>
+        <el-button size="small" :disabled="!!busy" @click="act('open')">打开</el-button>
+        <el-button size="small" :disabled="!!busy" @click="act('reveal')">所在文件夹</el-button>
+        <el-button
           v-if="kind === 'text' && !tooBig"
-          class="ghost reload"
-          :disabled="loading"
+          text
+          size="small"
+          class="reload"
+          :loading="loading"
           title="重新读取（文件可能刚被改过）"
           @click="load"
         >
           ↻
-        </button>
+        </el-button>
       </div>
 
       <div class="body">
@@ -117,7 +119,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKey))
         <template v-else-if="kind === 'text'">
           <div v-if="tooBig" class="tip">
             文件较大（{{ fmtSize(file.size) }}），不在面板里预览。
-            <button class="ghost" @click="act('open')">用系统程序打开</button>
+            <el-button size="small" @click="act('open')">用系统程序打开</el-button>
           </div>
           <SourceView v-else-if="content" :text="content" :name="file.name" />
           <div v-else class="tip">（空文件）</div>
@@ -127,7 +129,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKey))
         <div v-else class="empty">
           <FileIcon :name="file.name" :size="52" />
           <p>这类文件不能在面板里预览</p>
-          <button class="ghost" @click="act('open')">用系统程序打开</button>
+          <el-button size="small" @click="act('open')">用系统程序打开</el-button>
         </div>
       </div>
     </aside>
@@ -175,13 +177,10 @@ onUnmounted(() => window.removeEventListener('keydown', onKey))
 
 .icon-btn {
   flex: none;
-  border: none;
-  background: transparent;
-  padding: 0 8px;
   font-size: 20px;
   line-height: 1;
+  padding: 0 8px;
   color: var(--text-3);
-  cursor: pointer;
 }
 
 .icon-btn:hover {
@@ -195,18 +194,8 @@ onUnmounted(() => window.removeEventListener('keydown', onKey))
   border-bottom: 1px solid var(--border);
 }
 
-.acts button {
-  font-size: 12px;
-  padding: 4px 11px;
-}
-
-.acts button:disabled {
-  opacity: 0.5;
-}
-
 .reload {
   margin-left: auto;
-  padding: 4px 9px !important;
 }
 
 .body {
@@ -225,7 +214,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKey))
 }
 
 .tip.error {
-  color: var(--danger);
+  color: var(--el-color-danger);
 }
 
 .image {

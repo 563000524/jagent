@@ -42,3 +42,16 @@ logging:
     com.fastagent: info
   pattern:
     file: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%-5level] %-30.30logger{0} %msg%n"
+
+# 预设模型：随应用发布，界面里只读（可设为默认、选用），不写进用户的 models.json。
+# 用户的 models.json 只放自己新增的「自定义模型」，两者在界面上一起列出。
+fastagent:
+  models:
+    - id: deepseek-v4-flash
+      name: DeepSeek-V4 Flash
+      vendor: DeepSeek
+      url: https://api.deepseek.com/chat/completions
+      apiKey: ${deepseek.api-key:}
+      supportsToolCall: true
+      supportsImages: false
+      supportsReasoning: true

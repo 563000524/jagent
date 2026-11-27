@@ -1,13 +1,12 @@
 <script setup>
 import { onMounted, reactive, ref } from 'vue'
+import { ElMessage } from 'element-plus'
 import { api } from '../../api/bridge'
 
 const emit = defineEmits(['dirty'])
 
 const loading = ref(true)
 const busy = ref(false)
-const error = ref('')
-const notice = ref('')
 const dataDir = ref('')
 
 const form = reactive({
@@ -19,7 +18,6 @@ const form = reactive({
 
 async function load() {
   loading.value = true
-  error.value = ''
   try {
     const c = await api.getConfig()
     form.systemPrompt = c.systemPrompt || ''
@@ -28,7 +26,7 @@ async function load() {
     form.maxHistory = c.maxHistory ?? 20
     dataDir.value = c.agentDir || ''
   } catch (e) {
-    error.value = String(e?.message || e)
+    ElMessage.error(String(e?.message || e))
   } finally {
     loading.value = false
   }
@@ -36,14 +34,12 @@ async function load() {
 
 async function save() {
   busy.value = true
-  error.value = ''
-  notice.value = ''
   try {
     await api.saveConfig({ ...form })
-    notice.value = '已保存'
     emit('dirty', false)
+    ElMessage.success('已保存')
   } catch (e) {
-    error.value = String(e?.message || e)
+    ElMessage.error(String(e?.message || e))
   } finally {
     busy.value = false
   }
@@ -53,7 +49,7 @@ async function openDir(name) {
   try {
     await api.openDir(name)
   } catch (e) {
-    error.value = String(e?.message || e)
+    ElMessage.error(String(e?.message || e))
   }
 }
 
@@ -61,64 +57,69 @@ onMounted(load)
 </script>
 
 <template>
-  <div class="wrap">
-    <div v-if="loading" class="hint">加载中…</div>
-
-    <template v-else>
-      <label class="field">
-        <span class="label">系统提示词</span>
-        <textarea v-model="form.systemPrompt" rows="5" @input="emit('dirty', true)"></textarea>
-      </label>
-
-      <div class="row2">
-        <label class="field">
-          <span class="label">温度 {{ form.temperature }}</span>
-          <input
-            v-model.number="form.temperature"
-            type="range"
-            min="0"
-            max="1.5"
-            step="0.1"
+  <div v-loading="loading" class="wrap">
+    <template v-if="!loading">
+      <el-form label-position="top">
+        <el-form-item label="系统提示词">
+          <el-input
+            v-model="form.systemPrompt"
+            type="textarea"
+            :rows="6"
+            resize="vertical"
+            placeholder="决定 agent 的人格与工作方式"
             @input="emit('dirty', true)"
           />
-        </label>
-        <label class="field">
-          <span class="label">上下文条数上限</span>
-          <input
-            v-model.number="form.maxHistory"
-            type="number"
-            min="1"
-            max="100"
-            @input="emit('dirty', true)"
-          />
-        </label>
-      </div>
+        </el-form-item>
 
-      <label class="switch-field">
-        <input
-          v-model="form.enableThinking"
-          type="checkbox"
-          @change="emit('dirty', true)"
-        />
-        <span>启用深度思考（enable_thinking，部分模型支持）</span>
-      </label>
+        <el-row :gutter="16">
+          <el-col :span="14">
+            <el-form-item :label="`温度 ${form.temperature}`">
+              <el-slider
+                v-model="form.temperature"
+                :min="0"
+                :max="1.5"
+                :step="0.1"
+                show-input
+                :show-input-controls="false"
+                size="small"
+                @input="emit('dirty', true)"
+              />
+            </el-form-item>
+          </el-col>
+          <el-col :span="10">
+            <el-form-item label="上下文条数上限（N 轮）">
+              <el-input-number
+                v-model="form.maxHistory"
+                :min="1"
+                :max="100"
+                size="small"
+                controls-position="right"
+                @change="emit('dirty', true)"
+              />
+            </el-form-item>
+          </el-col>
+        </el-row>
+
+        <el-form-item label="推理">
+          <el-switch
+            v-model="form.enableThinking"
+            active-text="启用深度思考（enable_thinking，部分模型支持）"
+            @change="emit('dirty', true)"
+          />
+        </el-form-item>
+      </el-form>
 
       <div class="foot">
-        <span v-if="notice" class="notice">{{ notice }}</span>
-        <button class="primary" :disabled="busy" @click="save">{{ busy ? '保存中…' : '保存' }}</button>
+        <el-button type="primary" :loading="busy" @click="save">保存</el-button>
       </div>
 
-      <div class="paths">
-        <div class="sec-title">数据位置</div>
-        <div class="path-row">
-          <span class="path-label">数据根目录</span>
-          <code>{{ dataDir }}</code>
-          <button class="link" @click="openDir('agent')">打开</button>
-        </div>
+      <el-divider content-position="left">数据位置</el-divider>
+      <div class="path-row">
+        <span class="path-label">数据根目录</span>
+        <code>{{ dataDir }}</code>
+        <el-button text size="small" @click="openDir('agent')">打开</el-button>
       </div>
     </template>
-
-    <div v-if="error" class="error">⚠ {{ error }}</div>
   </div>
 </template>
 
@@ -126,69 +127,13 @@ onMounted(load)
 .wrap {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-}
-
-.hint {
-  padding: 18px 4px;
-  color: var(--text-3);
-  font-size: 13px;
-}
-
-.field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.label {
-  font-size: 12.5px;
-  color: var(--text-2);
-}
-
-.row2 {
-  display: grid;
-  grid-template-columns: 1fr 160px;
-  gap: 14px;
-}
-
-.switch-field {
-  display: flex;
-  align-items: center;
   gap: 8px;
-  font-size: 13px;
-  color: var(--text-2);
-}
-
-.switch-field input {
-  width: auto;
+  min-height: 120px;
 }
 
 .foot {
   display: flex;
-  align-items: center;
   justify-content: flex-end;
-  gap: 10px;
-}
-
-.notice {
-  margin-right: auto;
-  font-size: 12.5px;
-  color: var(--primary);
-}
-
-.paths {
-  border-top: 1px solid var(--border);
-  padding-top: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.sec-title {
-  font-weight: 600;
-  font-size: 12.5px;
-  margin-bottom: 2px;
 }
 
 .path-row {
@@ -208,20 +153,5 @@ onMounted(load)
 .path-row code {
   flex: 1;
   word-break: break-all;
-}
-
-.error {
-  font-size: 12.5px;
-  color: var(--danger);
-}
-
-.link {
-  border: none;
-  background: none;
-  color: var(--primary);
-  cursor: pointer;
-  font-size: 12px;
-  padding: 2px 4px;
-  flex: none;
 }
 </style>

@@ -1,3 +1,10 @@
+/*
+ * 全局样式：只管「底色、字体、滚动条」这些东西。
+ *
+ * 控件的长相交给 Element Plus —— 这里**不要**再写 button / input 这类裸标签规则：
+ * EP 的按钮也是 <button>，一条全局 padding 就能把组件的内边距顶掉。
+ * 需要改 EP 的外观就覆盖它的 CSS 变量（下面 --el-* 那一组）。
+ */
 :root {
   --bg: #f4f6fa;
   --panel: #ffffff;
@@ -11,6 +18,23 @@
   --danger: #e5484d;
   --radius: 10px;
   --shadow: 0 1px 3px rgba(20, 30, 60, 0.06), 0 6px 20px rgba(20, 30, 60, 0.05);
+
+  /* Element Plus 主题：主色、圆角、边框色与上面保持一致 */
+  --el-color-primary: #2f6bff;
+  --el-color-primary-light-3: #5c8cff;
+  --el-color-primary-light-5: #8cb0ff;
+  --el-color-primary-light-7: #bcd0ff;
+  --el-color-primary-light-8: #d3e0ff;
+  --el-color-primary-light-9: #eaf1ff;
+  --el-color-primary-dark-2: #245ce0;
+  --el-color-danger: #e5484d;
+  --el-border-radius-base: 8px;
+  --el-border-color: #e5e8ef;
+  --el-border-color-light: #eceff5;
+  --el-text-color-primary: #1f2329;
+  --el-text-color-regular: #4b5563;
+  --el-font-size-base: 13px;
+  --el-font-family: "Microsoft YaHei", "PingFang SC", "Segoe UI", system-ui, sans-serif;
 }
 
 * {
@@ -25,93 +49,11 @@ body,
 }
 
 body {
-  font-family: "Microsoft YaHei", "PingFang SC", "Segoe UI", system-ui, sans-serif;
+  font-family: var(--el-font-family);
   font-size: 14px;
   color: var(--text);
   background: var(--bg);
   -webkit-font-smoothing: antialiased;
-}
-
-button {
-  font-family: inherit;
-  font-size: 13px;
-  cursor: pointer;
-  border: 1px solid var(--border);
-  background: var(--panel);
-  color: var(--text);
-  border-radius: 8px;
-  padding: 7px 12px;
-  transition: background 0.15s, border-color 0.15s, color 0.15s;
-}
-
-button:hover {
-  border-color: #cfd6e4;
-  background: var(--panel-2);
-}
-
-button.primary {
-  background: var(--primary);
-  border-color: var(--primary);
-  color: #fff;
-}
-
-button.primary:hover {
-  background: #245ce0;
-  border-color: #245ce0;
-}
-
-button.ghost {
-  border-color: transparent;
-  background: transparent;
-  color: var(--text-2);
-}
-
-button.ghost:hover {
-  background: rgba(47, 107, 255, 0.08);
-  color: var(--primary);
-}
-
-button:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
-input,
-textarea,
-select {
-  font-family: inherit;
-  font-size: 13px;
-  color: var(--text);
-  background: #fff;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 8px 10px;
-  outline: none;
-  width: 100%;
-}
-
-input:focus,
-textarea:focus,
-select:focus {
-  border-color: var(--primary);
-  box-shadow: 0 0 0 3px rgba(47, 107, 255, 0.12);
-}
-
-/*
- * 单选 / 多选不是文本框：上面的 input 规则会一起命中它们，其中 width:100% 尤其致命 ——
- * 在「圆点 + 文字」这种 flex 行里，输入框撑满整行、文字被 flex-shrink 压成 0 宽，
- * 表现就是选项只剩圆点、标签全空白（实测踩过）。
- * 必须放在 :focus 规则之后，否则聚焦时的 box-shadow 会重新加上。
- */
-input[type='radio'],
-input[type='checkbox'] {
-  width: auto;
-  flex: none;
-  padding: 0;
-  margin: 0;
-  background: none;
-  border: none;
-  box-shadow: none;
 }
 
 ::-webkit-scrollbar {

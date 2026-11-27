@@ -1,6 +1,6 @@
 <script setup>
 import { ref } from 'vue'
-import { confirmDialog } from '../utils/confirm'
+import { ElMessageBox } from 'element-plus'
 import ModelTab from './config/ModelTab.vue'
 import GeneralTab from './config/GeneralTab.vue'
 
@@ -21,108 +21,43 @@ function markDirty(v) {
 
 async function tryClose() {
   if (dirty.value) {
-    const ok = await confirmDialog('有未保存的改动，确定关闭吗？', {
-      title: '关闭配置中心',
-      confirmText: '放弃改动',
-      danger: false
-    })
-    if (!ok) return
+    try {
+      await ElMessageBox.confirm('有未保存的改动，确定关闭吗？', '关闭配置中心', {
+        confirmButtonText: '放弃改动',
+        cancelButtonText: '继续编辑',
+        type: 'warning'
+      })
+    } catch {
+      return
+    }
   }
   emit('close')
 }
 </script>
 
 <template>
-  <div class="mask" @click.self="tryClose">
-    <div class="dialog">
-      <header>
-        <span>配置中心</span>
-        <button class="ghost" @click="tryClose">×</button>
-      </header>
-
-      <nav class="tabs">
-        <button
-          v-for="t in tabs"
-          :key="t.key"
-          :class="{ active: active === t.key }"
-          @click="active = t.key"
-        >
-          {{ t.label }}
-        </button>
-      </nav>
-
-      <div class="body">
-        <component
-          :is="tabs.find((t) => t.key === active).comp"
-          @dirty="markDirty"
-        />
-      </div>
-    </div>
-  </div>
+  <el-dialog
+    :model-value="true"
+    title="配置中心"
+    width="760px"
+    top="6vh"
+    :close-on-click-modal="false"
+    class="config-dialog"
+    @update:model-value="(v) => !v && tryClose()"
+    @close="tryClose"
+  >
+    <el-tabs v-model="active">
+      <el-tab-pane v-for="t in tabs" :key="t.key" :label="t.label" :name="t.key">
+        <component :is="t.comp" v-if="active === t.key" @dirty="markDirty" />
+      </el-tab-pane>
+    </el-tabs>
+  </el-dialog>
 </template>
 
 <style scoped>
-.mask {
-  position: fixed;
-  inset: 0;
-  background: rgba(24, 30, 45, 0.35);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 50;
-}
-
-.dialog {
-  width: 720px;
-  height: 76vh;
-  background: var(--panel);
-  border-radius: 14px;
-  box-shadow: 0 18px 50px rgba(20, 30, 60, 0.22);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 14px 18px 10px;
-  font-weight: 600;
-}
-
-header .ghost {
-  font-size: 18px;
-  line-height: 1;
-  padding: 0 8px;
-}
-
-.tabs {
-  display: flex;
-  gap: 4px;
-  padding: 0 14px;
-  border-bottom: 1px solid var(--border);
-}
-
-.tabs button {
-  padding: 7px 14px;
-  border: none;
-  background: transparent;
-  color: var(--text-2);
-  font-size: 13px;
-  border-bottom: 2px solid transparent;
-  cursor: pointer;
-}
-
-.tabs button.active {
-  color: var(--primary);
-  border-bottom-color: var(--primary);
-  font-weight: 600;
-}
-
-.body {
-  flex: 1;
+.config-dialog :deep(.el-dialog__body) {
+  height: 68vh;
   overflow-y: auto;
-  padding: 16px 18px;
+  padding-top: 4px;
 }
 </style>

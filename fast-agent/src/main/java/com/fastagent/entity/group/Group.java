@@ -3,21 +3,25 @@ package com.fastagent.entity.group;
 import java.time.OffsetDateTime;
 
 /**
- * 一条分组登记。
+ * 一条分组登记：<b>一个分组 = 一个项目目录</b>。
  *
- * <p>分组数据目录固定为 {@code ~/.jagent/<userId>/group/<id>/}，不再让用户指定项目目录；
- * 登记文件 {@code group.json} 只存 id/名称/描述等元信息，派生路径不落盘。
- * AgentScope 数据空间（记忆 / 技能 / 会话日志）按用户隔离，落在
- * {@code ~/.jagent/<userId>/workspace/}，同一用户的所有分组共用。
+ * <p>新建分组时由用户选一个目录（{@link #projectPath}），agent 就在这个目录里干活。
+ * 首次会话时在该目录下建 {@code .jagent/}，AgentScope 的数据空间（记忆 / 技能 / 状态 /
+ * 会话日志）全部落在里面 —— 所以分组记忆是<b>跟着项目走</b>的，换台机器把项目拷走记忆还在。
  *
  * <pre>
- * ~/.jagent/&lt;userId&gt;/workspace/
- * ├── AGENTS.md                agent 人格与项目约定（用户自己放，应用不代写）
- * └── &lt;userId&gt;/               AgentScope 按 RuntimeContext 的 userId 再分一层
- *     ├── MEMORY.md            长期记忆（agent 自动维护）
- *     ├── memory/&lt;日期&gt;.md      每日记录（agent 自动维护）
- *     └── agents/ws-&lt;id&gt;/sessions/*.jsonl   会话原始日志
+ * &lt;项目目录&gt;/
+ * └── .jagent/
+ *     ├── MEMORY.md                分组记忆（本分组专属）
+ *     └── &lt;userId&gt;/               AgentScope 按 RuntimeContext 的 userId 再分一层
+ *         ├── MEMORY.md            框架自己维护的长期记忆
+ *         ├── memory/&lt;日期&gt;.md
+ *         └── agents/ws-&lt;id&gt;/      transcript
  * </pre>
+ *
+ * <p>应用自己的数据（会话列表、每轮事件流）仍放 {@code ~/.jagent/<userId>/group/<id>/}，
+ * 不往用户项目里塞这些内部文件。默认分组没有项目目录，回落到该用户数据目录下的
+ * {@code projects/default/}。
  */
 public class Group {
 
@@ -26,6 +30,11 @@ public class Group {
     private String description = "";
     /** 归属用户：列表按它过滤，也是数据目录的命名空间 */
     private String ownerId;
+    /**
+     * 项目目录（绝对路径）。agent 的落脚点、{@code .jagent/} 与分组记忆都在这里。
+     * 为空表示「还没绑定目录」，此时回落到 {@code ~/.jagent/<userId>/projects/<id>/}。
+     */
+    private String projectPath = "";
     private OffsetDateTime createdAt;
     private OffsetDateTime updatedAt;
 
@@ -33,12 +42,25 @@ public class Group {
     }
 
     public Group(String id, String name, String ownerId) {
+        this(id, name, ownerId, "");
+    }
+
+    public Group(String id, String name, String ownerId, String projectPath) {
         this.id = id;
         this.name = name;
         this.ownerId = ownerId;
+        this.projectPath = projectPath == null ? "" : projectPath;
         OffsetDateTime now = OffsetDateTime.now();
         this.createdAt = now;
         this.updatedAt = now;
+    }
+
+    public String getProjectPath() {
+        return projectPath;
+    }
+
+    public void setProjectPath(String projectPath) {
+        this.projectPath = projectPath == null ? "" : projectPath;
     }
 
     public String getId() {
