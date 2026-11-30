@@ -106,7 +106,7 @@ const codeHtml = computed(() => highlight(prettyJson.value, langOf(props.name)))
 
 <style scoped>
 .md {
-  font-size: 13px;
+  font-size: 14px;
 }
 
 /* 代码块：与 GitHub 观感一致（底色与配色来自全局引入的 highlight.js 主题） */
@@ -116,7 +116,7 @@ const codeHtml = computed(() => highlight(prettyJson.value, langOf(props.name)))
   border-radius: 8px;
   overflow: auto;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.65;
 }
 
@@ -132,7 +132,7 @@ const codeHtml = computed(() => highlight(prettyJson.value, langOf(props.name)))
 
 table {
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: 13px;
   width: 100%;
 }
 
@@ -156,7 +156,7 @@ td.head {
 
 .more {
   margin: 8px 0 0;
-  font-size: 11.5px;
+  font-size: 12.5px;
   color: var(--text-3);
 }
 </style>

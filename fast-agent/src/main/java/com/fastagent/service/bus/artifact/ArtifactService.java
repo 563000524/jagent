@@ -18,7 +18,10 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -247,8 +250,65 @@ public class ArtifactService implements ArtifactDeliveryTarget {
         }
     }
 
-    /** 落盘：{@code downloads/<threadId>/<文件名>}，同名覆盖（同一轮重跑产出同名文件就是新版本） */
-    private Path save(String userId, String sessionId, String name, byte[] content) throws IOException {
+    /**
+     * {@code present_files} 的实现：模型给绝对路径，我们读盘、复制到下载目录再发卡片。
+     *
+     * <p>与 {@link #deliver} 的分工：那个是 harness 的调用入口（内容由框架读好递过来），
+     * 这个是我们自己的工具入口，模型手上往往只有路径。复制而不是引用，原因同类注释。
+     *
+     * @return 给模型看的一句话（会作为工具结果回灌）
+     */
+    public String presentFiles(String userId, String sessionId, List<String> paths, String description) {
+        if (userId == null || userId.isBlank()) {
+            return "交付失败：无法确定用户";
+        }
+        if (paths == null || paths.isEmpty()) {
+            return "没有可交付的文件：paths 为空";
+        }
+        List<String> done = new ArrayList<>();
+        List<String> failed = new ArrayList<>();
+        for (String raw : paths) {
+            if (raw == null || raw.isBlank()) {
+                continue;
+            }
+            Path src;
+            try {
+                src = Paths.get(raw.trim());
+            } catch (Exception e) {
+                failed.add(raw + "（路径不合法）");
+                continue;
+            }
+            try {
+                if (!Files.isRegularFile(src)) {
+                    failed.add(raw + "（文件不存在）");
+                    continue;
+                }
+                if (Files.size(src) > MAX_BYTES) {
+                    failed.add(raw + "（超过 " + (MAX_BYTES / 1024 / 1024) + "MB）");
+                    continue;
+                }
+                String name = safeName(src.getFileName().toString());
+                Path file = save(userId, sessionId, name, Files.readAllBytes(src));
+                emitFile(userId, sessionId, file, ACTION_DELIVERED, description);
+                done.add(name);
+            } catch (Exception e) {
+                failed.add(raw + "（" + e.getMessage() + "）");
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        if (!done.isEmpty()) {
+            sb.append("已交付 ").append(done.size()).append(" 个文件：").append(String.join("、", done));
+        }
+        if (!failed.isEmpty()) {
+            if (sb.length() > 0) {
+                sb.append("；");
+            }
+            sb.append("未交付：").append(String.join("、", failed));
+        }
+        return sb.length() == 0 ? "没有可交付的文件" : sb.toString();
+    }
+
+    /** 落盘：{@code downloads/<threadId>/<文件名>}，同名覆盖（同一轮重跑产出同名文件就是新版本） */    private Path save(String userId, String sessionId, String name, byte[] content) throws IOException {
         Path dir = UserPaths.of(userId).downloadsDir().resolve(threadOf(userId, sessionId));
         Files.createDirectories(dir);
         Path file = dir.resolve(name);
@@ -267,6 +327,30 @@ public class ArtifactService implements ArtifactDeliveryTarget {
                     + "。请改为把文件写在工作空间里，再用 deliver_artifact 交付。";
         }
         return null;
+    }
+
+    /**
+     * {@code show_widget} 的实现：往本轮事件流追加一条 {@code CUSTOM(widget)}，
+     * 前端收到即渲染卡片；刷新回看时事件流重放也能还原。
+     *
+     * <p>只对「当前正在跑的这一轮」有效（靠 beginRun 登记的 threadId）；
+     * 没有登记就只返回提示，不会写到别轮去。
+     */
+    public String showWidget(String userId, String sessionId, String title,
+                             String widgetCode, String loadingMessages) {
+        if (userId == null || userId.isBlank() || sessionId == null || sessionId.isBlank()) {
+            return "无法渲染组件：缺少用户或会话";
+        }
+        Run run = runs.get(key(userId, sessionId));
+        if (run == null) {
+            return "无法渲染组件：当前没有运行中的回合";
+        }
+        Map<String, Object> value = new LinkedHashMap<>();
+        value.put("title", title == null ? "组件" : trimTo(title, 80));
+        value.put("code", widgetCode == null ? "" : widgetCode);
+        value.put("loading", loadingMessages == null ? "" : trimTo(loadingMessages, 500));
+        streams.append(userId, run.groupId(), sessionId, run.threadId(), new CustomEvent("widget", value));
+        return "组件已渲染";
     }
 
     // ---------- 事件 ----------

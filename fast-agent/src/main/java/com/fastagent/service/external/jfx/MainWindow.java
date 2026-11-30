@@ -12,9 +12,11 @@ import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyCodeCombination;
 import javafx.scene.input.KeyCombination;
 import javafx.scene.layout.BorderPane;
+import javafx.scene.layout.StackPane;
 import javafx.scene.web.WebEngine;
 import javafx.scene.web.WebView;
 import javafx.stage.Stage;
+import javafx.stage.StageStyle;
 
 /**
  * JavaFX 外壳：一个 {@link WebView} 承载整个 Vue 应用。
@@ -29,9 +31,15 @@ import javafx.stage.Stage;
 public class MainWindow extends Application {
 
     private static volatile int port = 0;
+    /** 版本号，由 {@code Launcher} 从 application.yml 读出来塞进来（JavaFX 侧拿不到 Spring 容器） */
+    private static volatile String version = "";
 
     public static void setPort(int p) {
         port = p;
+    }
+
+    public static void setVersion(String v) {
+        version = v == null ? "" : v;
     }
 
     @Override
@@ -86,8 +94,39 @@ public class MainWindow extends Application {
             }
         });
 
-        BorderPane root = new BorderPane(webView);
-        Scene scene = new Scene(root, 1180, 780);
+        // 窗口 / 任务栏图标。用代码里画的品牌标（陶土渐变，和标题条、页面一致），
+        // 渲染失败才退回 resources 里那张旧的蓝色 PNG。
+        //
+        // 要一次给多个尺寸：Windows 任务栏按 DPI 挑最接近的一个，只塞 256 会被缩糊。
+        try {
+            for (double s : new double[]{16, 24, 32, 48, 64, 128, 256}) {
+                stage.getIcons().add(BrandMark.image(s));
+            }
+        } catch (Exception e) {
+            AppLog.warn("生成品牌标失败，退回 icon.png: %s", e.getMessage());
+            try (var icon = MainWindow.class.getResourceAsStream("/icon.png")) {
+                if (icon != null) {
+                    stage.getIcons().add(new Image(icon));
+                } else {
+                    AppLog.warn("窗口图标 icon.png 不在 classpath 里，跳过");
+                }
+            } catch (Exception e2) {
+                AppLog.warn("加载窗口图标失败（忽略）: %s", e2.getMessage());
+            }
+        }
+
+        // 系统标题栏在 Win10 上无法单独染色（DWM 的 CAPTION_COLOR 要 Win11），
+        // 所以整个去掉，换成一条跟随界面配色的自绘标题条：TitleBar 负责拖动/双击最大化/三按钮，
+        // WindowResizer 负责把被 UNDECORATED 一并干掉的边缘缩放能力补回来。
+        TitleBar titleBar = new TitleBar(stage, version);
+        // 内容层用 StackPane：WebView 撑满，WindowResizer 往里叠看不见的缩放条。
+        // 手柄必须在 WebView 之后 add，才能盖在页面之上接住边缘的鼠标。
+        StackPane content = new StackPane(webView);
+        BorderPane root = new BorderPane(content);
+        root.setTop(titleBar);
+        // 高度在原 780 上加了 36，内容区尺寸保持不变
+        Scene scene = new Scene(root, 1180, 816);
+        WindowResizer.install(stage, content, titleBar::isCustomMaximized);
 
         // Ctrl+R 重新加载，方便改完前端直接看效果
         scene.getAccelerators().put(
@@ -104,18 +143,7 @@ public class MainWindow extends Application {
         FileSaveDialog.setOwner(stage);
 
         stage.setTitle("JAgent");
-        // 窗口 / 任务栏图标。JavaFX 只吃位图（不支持 SVG），所以这份 256px 的 PNG 是
-        // 由同一份矢量标（前端 components/BrandMark.vue）导出后放进 resources 的。
-        // 加载失败不算致命，记一条日志继续跑。
-        try (var icon = MainWindow.class.getResourceAsStream("/icon.png")) {
-            if (icon != null) {
-                stage.getIcons().add(new Image(icon));
-            } else {
-                AppLog.warn("窗口图标 icon.png 不在 classpath 里，跳过");
-            }
-        } catch (Exception e) {
-            AppLog.warn("加载窗口图标失败（忽略）: %s", e.getMessage());
-        }
+        stage.initStyle(StageStyle.UNDECORATED);
         stage.setScene(scene);
         stage.setMinWidth(920);
         stage.setMinHeight(620);

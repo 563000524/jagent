@@ -140,7 +140,7 @@ onMounted(load)
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 11.5px;
+  font-size: 12.5px;
   color: var(--text-3);
 }
 

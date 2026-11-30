@@ -1,11 +1,13 @@
 package com.fastagent.web.model;
 
+import com.fastagent.web.model.resp.BalanceView;
 import com.fastagent.web.model.resp.ModelView;
 import com.fastagent.web.model.resp.ModelsView;
 
 import com.fastagent.util.UserPaths;
 import com.fastagent.util.AuthSupport;
 import com.fastagent.entity.model.ModelEntry;
+import com.fastagent.service.biz.model.BalanceService;
 import com.fastagent.service.biz.model.ModelsService;
 import com.fastagent.service.bus.chat.ChatService;
 import jakarta.servlet.http.HttpServletRequest;
@@ -33,6 +35,8 @@ public class ModelsController {
     private ModelsService modelsService;
     @Autowired
     private ChatService chatService;
+    @Autowired
+    private BalanceService balanceService;
 
 
     @PostMapping("/list")
@@ -96,6 +100,22 @@ public class ModelsController {
         modelsService.activate(userId, id);
         chatService.invalidateAgents(userId);
         return view(userId);
+    }
+
+    /**
+     * 查询账户余额（目前对应 DeepSeek 的 {@code GET /user/balance}）。
+     *
+     * <p>{@code id} 不传就用当前激活的模型 —— 界面上切换模型后会立刻重新查一次。
+     * 失败不抛异常，一律返回 {@code ok=false} + message，前端据此决定要不要显示。
+     */
+    @PostMapping("/balance")
+    public BalanceView balance(@RequestParam(value = "id", required = false) String id,
+                               HttpServletRequest req) {
+        String userId = AuthSupport.requireUserId(req);
+        ModelEntry model = (id == null || id.isBlank())
+                ? modelsService.active(userId)
+                : modelsService.byId(userId, id);
+        return balanceService.query(model);
     }
 
     private ModelsView view(String userId) {

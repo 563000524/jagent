@@ -26,3 +26,6 @@ cjh/
 # 从旧路径迁移时留下的备份目录
 .fastagent.bak-*/
 .workspace.bak-*/
+
+# 系统提示词改写时的备份（正式文件是 system-prompt.md）
+fast-agent/src/main/resources/prompts/*.bak

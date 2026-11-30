@@ -138,7 +138,7 @@ public class SessionController {
                 continue;
             }
             out.add(new MessageView("assistant", it.text(), it.reasoning(), it.createdAt(),
-                    it.inputTokens(), it.outputTokens(), it.totalTokens(), 0L, it.files()));
+                    it.inputTokens(), it.outputTokens(), it.totalTokens(), it.durationMs(), it.files()));
         }
         return out;
     }

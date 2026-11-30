@@ -104,6 +104,9 @@ public class ThreadStreamStore {
             ObjectNode node = (ObjectNode) mapper.valueToTree(ev);
             node.put("sessionId", sessionId);
             node.put("threadId", threadId);
+            // 落盘时刻（epoch ms）。AgentEvent 自己不带时间，而「这一轮跑了多久」只能靠它算 ——
+            // 取本文件首末两条的差，见 itemOf()。老文件没这个字段，耗时按 0 处理（界面不显示）。
+            node.put("ts", System.currentTimeMillis());
             Files.writeString(path, mapper.writeValueAsString(node) + "\n", StandardCharsets.UTF_8,
                     StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         } catch (Exception e) {
@@ -215,10 +218,15 @@ public class ThreadStreamStore {
      *
      * <p>提问和回答是<b>两条独立的记录、两个 threadId</b>：提问只有文本，回答才带思考、
      * 用量与文件。界面按 {@code flow.txt} 的顺序把它们排成瀑布流。
+     *
+     * @param durationMs 这一轮实际耗时（毫秒），只有回答侧有值（提问恒为 0）。取该 thread 事件文件里
+     *                   首末两条的落盘时间差 —— 也就是 agent 真正干了多久（含模型调用与工具执行）。
+     *                   老的事件文件没有 {@code ts} 字段，此时为 0，界面不显示。
      */
     public record Item(String role, String threadId, String text, String reasoning,
                        List<FileView> files, String createdAt,
-                       int inputTokens, int outputTokens, int totalTokens) {
+                       int inputTokens, int outputTokens, int totalTokens,
+                       long durationMs) {
     }
 
     /** {@code flow.txt} 的一行：一次「发言」的索引（threadId + 谁说的 + 时间） */
@@ -354,6 +362,8 @@ public class ThreadStreamStore {
         StringBuilder reasoning = new StringBuilder();
         String[] userText = {null};
         int[] tokens = {0, 0, 0};
+        // 首末事件的落盘时刻：差就是这一轮实际跑了多久
+        long[] span = {0L, 0L};
         Map<String, FileView> files = new java.util.LinkedHashMap<>();
         boolean[] any = {false};
         try (Stream<String> lines = Files.lines(thread, StandardCharsets.UTF_8)) {
@@ -372,6 +382,13 @@ public class ThreadStreamStore {
                     return;
                 }
                 any[0] = true;
+                long ts = n.path("ts").asLong(0);
+                if (ts > 0) {
+                    if (span[0] == 0) {
+                        span[0] = ts;
+                    }
+                    span[1] = ts;
+                }
                 String type = n.path("type").asText("");
                 switch (type) {
                     case "TEXT_BLOCK_DELTA" -> content.append(n.path("delta").asText(""));
@@ -417,7 +434,7 @@ public class ThreadStreamStore {
                 return null; // 提问文件里没有内容（写失败 / 半截），这条流水跳过
             }
             return new Item("user", meta.threadId(), userText[0], "", List.of(),
-                    meta.createdAt(), 0, 0, 0);
+                    meta.createdAt(), 0, 0, 0, 0);
         }
         if (content.isEmpty() && reasoning.isEmpty() && files.isEmpty()) {
             // 这一轮失败了（只有 stream_error，没有任何输出）：不显示空回答气泡
@@ -425,7 +442,8 @@ public class ThreadStreamStore {
         }
         return new Item("assistant", meta.threadId(), content.toString(), reasoning.toString(),
                 new ArrayList<>(files.values()), meta.createdAt(),
-                tokens[0], tokens[1], tokens[2]);
+                tokens[0], tokens[1], tokens[2],
+                span[0] > 0 && span[1] >= span[0] ? span[1] - span[0] : 0);
     }
 
     // ---------- 内部 ----------

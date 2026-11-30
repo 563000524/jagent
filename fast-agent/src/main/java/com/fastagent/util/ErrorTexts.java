@@ -34,14 +34,14 @@ public final class ErrorTexts {
         if (all.contains("insufficient balance") || all.contains("insufficient_quota")
                 || all.contains("exceeded your current quota") || all.contains("billing")
                 || all.contains("arrears")) {
-            return "模型账户余额不足，请到模型服务商充值，或在「配置中心 → 模型配置」里换一个可用模型";
+            return "模型账户余额不足，请到模型服务商充值，或在「配置 → 模型」里换一个可用模型";
         }
         // Key 无效 / 无权限
         if (all.contains("invalid api key") || all.contains("invalid_api_key")
                 || all.contains("incorrect api key") || all.contains("unauthorized")
                 || all.contains("status 401") || all.contains("status 403")
                 || all.contains("authentication")) {
-            return "模型服务拒绝了这次请求：API Key 无效或已失效，请到「配置中心 → 模型配置」检查";
+            return "模型服务拒绝了这次请求：API Key 无效或已失效，请到「配置 → 模型」检查";
         }
         // 限流
         if (all.contains("rate limit") || all.contains("too many requests") || all.contains("status 429")) {
@@ -50,7 +50,7 @@ public final class ErrorTexts {
         // 模型名/接口地址不对
         if (all.contains("model not found") || all.contains("does not exist")
                 || all.contains("no such model") || all.contains("status 404")) {
-            return "模型不存在或接口地址不对，请到「配置中心 → 模型配置」核对模型名与 URL";
+            return "模型不存在或接口地址不对，请到「配置 → 模型」核对模型名与 URL";
         }
         // 请求体太大 / 超出上下文
         if (all.contains("context length") || all.contains("maximum context")

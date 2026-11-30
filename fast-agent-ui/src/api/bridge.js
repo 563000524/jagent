@@ -270,9 +270,6 @@ export const api = {
   deleteGroup: (id, purge = false) => req('POST', `/api/groups/${id}/delete?purge=${purge}`),
   /** 用文件管理器打开该分组的项目目录 */
   openGroupDir: (id) => req('POST', `/api/groups/${id}/open-dir`),
-  /** 分组记录：长期记忆 / AGENTS.md / 每日记录 */
-  groupRecords: (id) => req('POST', `/api/groups/${id}/records`),
-
   // 会话（分组下）
   listSessions: (gid) => req('POST', `/api/groups/${gid}/sessions/list`),
   createSession: (gid) => req('POST', `/api/groups/${gid}/sessions`),
@@ -321,6 +318,10 @@ export const api = {
   getConfig: () => req('POST', '/api/config'),
   saveConfig: (cfg) => req('POST', '/api/config/save', cfg),
 
+  // 工具开关：写 harness 认的 <数据空间>/<userId>/tools.json（只维护 deny 列表）
+  listTools: () => req('POST', '/api/tools'),
+  saveTools: (enabled) => req('POST', '/api/tools/save', { enabled }),
+
   // 模型配置：读写 .fastagent/models.json
   // 注意 id 走查询参数 —— 模型 id 里通常带斜杠（deepseek-ai/DeepSeek-V4-Flash），
   // 放进路径会被服务端拦掉
@@ -336,6 +337,14 @@ export const api = {
     req('POST', originalId ? `/api/models?originalId=${encodeURIComponent(originalId)}` : '/api/models', m),
   deleteModel: (id) => req('POST', `/api/models/delete?id=${encodeURIComponent(id)}`),
   activateModel: (id) => req('POST', `/api/models/activate?id=${encodeURIComponent(id)}`),
+  /**
+   * 查当前模型的账户余额。
+   *
+   * 服务商没这个接口（不是 OpenAI 规范）时后端会返回 `{ok:false, message}`，
+   * 不是 HTTP 错误 —— 调用方按 ok 判断要不要显示。
+   */
+  modelBalance: (id) =>
+    req('POST', `/api/models/balance${id ? `?id=${encodeURIComponent(id)}` : ''}`),
   /** 调整优先级：数组顺序即优先级。只传 id 顺序，不碰其他字段 */
   reorderModels: (ids) => req('POST', '/api/models/reorder', ids)
 }

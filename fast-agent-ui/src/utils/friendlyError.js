@@ -14,11 +14,11 @@ const FALLBACK = '调用模型失败，请稍后重试；如果一直失败，�
 const RULES = [
   {
     test: /insufficient[ _]?balance|insufficient_quota|exceeded your current quota|arrears/i,
-    text: '模型账户余额不足，请到模型服务商充值，或在「配置中心 → 模型配置」里换一个可用模型'
+    text: '模型账户余额不足，请到模型服务商充值，或在「左下角用户菜单 → 配置 → 模型配置」里换一个可用模型'
   },
   {
     test: /invalid[ _]?api[ _]?key|incorrect api key|unauthor|status 40[13]|authentication/i,
-    text: '模型服务拒绝了这次请求：API Key 无效或已失效，请到「配置中心 → 模型配置」检查'
+    text: '模型服务拒绝了这次请求：API Key 无效或已失效，请到「左下角用户菜单 → 配置 → 模型配置」检查'
   },
   {
     test: /rate limit|too many requests|status 429/i,
@@ -26,7 +26,7 @@ const RULES = [
   },
   {
     test: /model not found|does not exist|no such model|status 404/i,
-    text: '模型不存在或接口地址不对，请到「配置中心 → 模型配置」核对模型名与 URL'
+    text: '模型不存在或接口地址不对，请到「左下角用户菜单 → 配置 → 模型配置」核对模型名与 URL'
   },
   {
     test: /context length|maximum context|too many tokens|status 413/i,

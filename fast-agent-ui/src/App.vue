@@ -84,7 +84,7 @@ onUnmounted(() => {
          必须是 v-else —— 没有 v-if 时会跟着 LoginView 一起挂载，
          那时还没令牌，onMounted 里的模型/分组请求全被 401 打回，
          登录成功后组件不会重建，界面就一直是「没模型、分组下拉显示 default」。 -->
-    <GroupView v-else @logout="logout" @config="showConfig = true" />
+    <GroupView v-else :user="user" @logout="logout" @config="showConfig = true" />
 
     <ConfigCenter v-if="showConfig" @close="showConfig = false" />
   </div>
@@ -109,8 +109,8 @@ onUnmounted(() => {
   width: 12px;
   height: 12px;
   border-radius: 50%;
-  border: 2px solid #c8d8ff;
-  border-top-color: var(--primary);
+  border: 1.5px solid var(--border-strong);
+  border-top-color: var(--accent);
   animation: spin 0.8s linear infinite;
 }
 

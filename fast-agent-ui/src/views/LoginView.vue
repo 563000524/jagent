@@ -8,7 +8,7 @@ const emit = defineEmits(['logged'])
 
 const username = ref('admin')
 const password = ref('123456')
-const rememberMe = ref(false)
+const rememberMe = ref(true)
 const loading = ref(false)
 
 async function submit() {
@@ -44,12 +44,12 @@ onMounted(() => {
 
 <template>
   <div class="login-wrap">
-    <el-card class="login-card" shadow="always">
+    <el-card class="login-card" shadow="never">
       <div class="login-brand">
         <BrandMark :size="30" />
         <span class="login-title">JAgent</span>
       </div>
-      <p class="login-sub">本地 AI 工作台 · 登录后开始</p>
+      <p class="login-sub">本地 AI 工作台</p>
 
       <el-form label-position="top" @submit.prevent="submit">
         <el-form-item label="用户名">
@@ -84,28 +84,29 @@ onMounted(() => {
         </el-button>
       </el-form>
 
-      <p class="login-tip">开发阶段账号写死在服务端（admin / 123456）</p>
     </el-card>
   </div>
 </template>
 
 <style scoped>
+/* 登录页：整块暖色底 + 一张白卡，无渐变无光晕 —— 和主界面同一套「底 + 纸」的关系 */
 .login-wrap {
   height: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: radial-gradient(1200px 600px at 50% -10%, #e8efff 0%, var(--bg) 55%);
+  background: var(--bg);
 }
 
 .login-card {
-  width: 372px;
-  border-radius: 16px;
+  width: 384px;
+  border-radius: var(--radius-lg);
   border: 1px solid var(--border);
+  background: var(--panel);
 }
 
 .login-card :deep(.el-card__body) {
-  padding: 30px 28px 22px;
+  padding: 34px 32px 26px;
 }
 
 .login-brand {
@@ -116,29 +117,46 @@ onMounted(() => {
 
 .login-title {
   font-size: 18px;
-  font-weight: 650;
-  letter-spacing: 0.3px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+  color: var(--text);
 }
 
 .login-sub {
-  margin: 6px 0 20px;
-  font-size: 12.5px;
+  margin: 7px 0 26px;
+  font-size: 13.5px;
   color: var(--text-3);
 }
 
+.login-card :deep(.el-form-item__label) {
+  font-size: 14px;
+  color: var(--text-2);
+  padding-bottom: 6px;
+}
+
+.login-card :deep(.el-form-item) {
+  margin-bottom: 16px;
+}
+
+.login-card :deep(.el-input__inner) {
+  font-size: 15px;
+}
+
 .remember {
-  margin-bottom: 14px;
+  margin-bottom: 18px;
+  height: 20px;
+}
+
+.remember :deep(.el-checkbox__label) {
+  font-size: 14px;
+  color: var(--text-2);
 }
 
 .login-btn {
   width: 100%;
-  border-radius: 10px;
+  height: 42px;
+  border-radius: 9px;
+  font-size: 15px;
 }
 
-.login-tip {
-  margin: 16px 0 0;
-  font-size: 11.5px;
-  color: var(--text-3);
-  text-align: center;
-}
 </style>

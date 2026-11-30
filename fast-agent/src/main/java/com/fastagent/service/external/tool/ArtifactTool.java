@@ -36,29 +36,40 @@ public class ArtifactTool {
     private ArtifactService artifacts;
 
     @Tool(name = "deliver_file", description = """
-            把最终成品文件交给用户（文档、报告、表格、代码、图片等）。
-            这是交付成品的**首选方式**：把文件内容直接放在 content 里，应用会把它存进用户自己的
-            下载目录，用户在界面上会看到该文件的卡片，可以预览、另存为、用系统程序打开。
-            这样做**不需要**也不应该在用户的项目目录里创建文件。
-            任务产出成品后应自动调用本工具，不要先问用户是否要交付。
+            把成品文件交给用户（文档、报告、表格、代码、图片等）。两种方式二选一：
+            1) 内容还没落盘 —— 给 fileName + content，本工具直接落盘；
+            2) 文件已经在本机 —— 给 path（绝对路径），本工具读盘后复制一份。
+            两条路结果一样：存进用户自己的下载目录，界面出现文件卡片，可预览、另存为、系统打开。
+            不需要也不应该在用户的项目目录里留成品。任务产出成品后自动交付，不要先问用户。
             交付要静默：不要向用户描述这个调用过程。
-            单个文件内容上限 2MB；更大的东西请写在工作空间里，改用 deliver_artifact 交付。""")
+            单个文件上限 2MB；更大的东西请写在工作空间里，改用 deliver_artifact。""")
     public String deliverFile(
             RuntimeContext ctx,
-            @ToolParam(name = "fileName", required = true,
-                    description = "文件名，含扩展名（如 HelloWorld.java、季度报告.docx）。只写文件名，不要带目录")
+            @ToolParam(name = "fileName", required = false,
+                    description = "文件名，含扩展名（如 HelloWorld.java、季度报告.docx）。只写文件名，不要带目录。给 content 时必填")
             String fileName,
-            @ToolParam(name = "content", required = true,
-                    description = "文件的完整内容（纯文本）")
+            @ToolParam(name = "content", required = false,
+                    description = "文件的完整内容（纯文本）。与 path 二选一")
             String content,
+            @ToolParam(name = "path", required = false,
+                    description = "本机已存在文件的绝对路径。与 content 二选一")
+            String path,
             @ToolParam(name = "description", required = false,
                     description = "一句话说明这个文件是什么，供界面展示（可选）")
             String description) {
 
         String userId = ctx == null ? null : ctx.getUserId();
         String sessionId = ctx == null ? null : ctx.getSessionId();
-        if (content != null && content.getBytes(java.nio.charset.StandardCharsets.UTF_8).length
-                > MAX_CONTENT_BYTES) {
+        if (path != null && !path.isBlank()) {
+            return artifacts.presentFiles(userId, sessionId, java.util.List.of(path), description);
+        }
+        if (content == null) {
+            return "content 与 path 至少要给一个";
+        }
+        if (fileName == null || fileName.isBlank()) {
+            return "给 content 时必须同时给 fileName";
+        }
+        if (content.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > MAX_CONTENT_BYTES) {
             return "内容超过 2MB，deliver_file 装不下。请把文件写在工作空间里，"
                     + "再用 deliver_artifact 按项目现场绝对路径交付。";
         }

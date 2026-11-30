@@ -28,9 +28,34 @@ public class AppConfig {
      */
     private String activeModelId = "";
 
-    public static final String DEFAULT_SYSTEM_PROMPT =
+    /**
+     * 出厂系统提示词。
+     *
+     * <p>正文放在 {@code resources/prompts/system-prompt.md}，不写死在代码里 ——
+     * 改提示词是运营动作，不该每次都重新编译；也能被用户在自己的 {@code config.yaml} 里覆盖。
+     * 这里读不到资源时才退回一句兜底文案。
+     */
+    public static final String DEFAULT_SYSTEM_PROMPT = loadDefaultPrompt();
+
+    /** 旧版默认文案。用户没改过提示词时，启动时把它换成新版（normalize 里判断） */
+    private static final String LEGACY_SYSTEM_PROMPT =
             "你是 JAgent，一个专业、严谨的办公助手，擅长公文写作、会议纪要整理、数据汇总分析与日常事务处理。"
                     + "回答需结构化、结论先行、简洁准确。";
+
+    private static String loadDefaultPrompt() {
+        try (var in = AppConfig.class.getResourceAsStream("/prompts/system-prompt.md")) {
+            if (in != null) {
+                String text = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).trim();
+                if (!text.isEmpty()) {
+                    return text;
+                }
+            }
+        } catch (Exception e) {
+            // 读不到就是打包出了问题，但不该让应用起不来
+            System.err.println("读取默认系统提示词失败: " + e.getMessage());
+        }
+        return "你是 JAgent，一个运行在用户本机上的办公智能体。回答结构化、结论先行、简洁准确。";
+    }
 
     /** 新增模型时的供应商预设：填好 URL 与模型名，用户只需补 Key */
     public static Map<String, Preset> presets() {
@@ -68,7 +93,10 @@ public class AppConfig {
         if (temperature < 0 || temperature > 2) {
             temperature = 0.7;
         }
-        if (systemPrompt == null || systemPrompt.isBlank()) {
+        // 空、或还是旧版默认文案 —— 都当成「用户没自己改过」，升级到新版提示词。
+        // 用户改过的一律保留，不要覆盖他的东西。
+        if (systemPrompt == null || systemPrompt.isBlank()
+                || LEGACY_SYSTEM_PROMPT.equals(systemPrompt.trim())) {
             systemPrompt = DEFAULT_SYSTEM_PROMPT;
         }
     }

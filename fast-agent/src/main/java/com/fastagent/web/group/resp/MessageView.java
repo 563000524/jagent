@@ -19,7 +19,8 @@ import java.util.List;
  * @param inputTokens  输入 token，0 表示模型没回传
  * @param outputTokens 输出 token
  * @param totalTokens  总 token
- * @param durationMs   耗时（毫秒）。当前事件流不记单轮耗时，恒为 0
+ * @param durationMs   耗时（毫秒）。取该轮事件文件里首末两条的落盘时间差，
+ *                     即 agent 实际执行时间；老数据没有时间戳时为 0，界面不显示
  * @param files        这一轮产出/改动过的文件，挂在回答下方显示卡片。
  *                     来源是那一轮事件文件里的 {@code CUSTOM(file)} 事件
  */

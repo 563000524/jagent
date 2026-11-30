@@ -32,6 +32,15 @@ const form = reactive({
   supportsReasoning: true
 })
 
+/**
+ * 列表只展示自定义模型（models.json）。
+ *
+ * <p>预设来自 application.yml、界面只读，放在列表里既不能改也不能删，
+ * 只是把真正要管的那几条埋下去 —— 所以这里直接滤掉，改由「新增/编辑」里的
+ * 「供应商预设」负责一键填入。
+ */
+const customModels = computed(() => models.value.filter((m) => !m.preset))
+
 const presetList = computed(() =>
   Object.entries(presets.value || {}).map(([key, v]) => ({ key, ...v }))
 )
@@ -142,8 +151,15 @@ async function activate(id) {
   }
 }
 
-/** 上移 / 下移：数组顺序即优先级 */
-async function move(index, delta) {
+/**
+ * 上移 / 下移：数组顺序即优先级。
+ *
+ * <p>入参是「行」而不是下标 —— 表格只渲染自定义模型，$index 与 models 里的
+ * 下标对不上（预设排在前面），用下标会挪错人。
+ */
+async function move(row, delta) {
+  const index = models.value.findIndex((m) => m.id === row.id)
+  if (index < 0) return
   const target = index + delta
   if (target < 0 || target >= models.value.length) return
   const ids = models.value.map((m) => m.id)
@@ -205,26 +221,20 @@ onMounted(load)
       <el-button type="primary" :disabled="busy || editing" @click="openNew">新增模型</el-button>
     </div>
 
-    <el-alert v-if="!loading && models.length" type="info" :closable="false" class="tip">
-      <template #title>
-        标 <b>●</b> 的是<b>默认模型</b>（新会话默认用它），被删或没配 Key 时按顺序取下一个可用的。
-        <b>预设</b>来自 <code>application.yml</code>，随应用发布、界面只读；<b>自定义</b>写在
-        <code>models.json</code>，可增删改，顺序即优先级。
-      </template>
-    </el-alert>
-
-    <el-empty v-if="!loading && !models.length" description="还没有可用模型，点「新增模型」添加一条" />
+    <el-empty
+      v-if="!loading && !customModels.length"
+      description="还没有自定义模型，点「新增模型」添加一条"
+    />
 
     <el-table
       v-else
       v-loading="loading"
-      :data="models"
-      size="small"
+      :data="customModels"
       :row-class-name="({ row }) => (row.active ? 'row-on' : '')"
     >
       <el-table-column label="默认" width="62" align="center">
         <template #default="{ row }">
-          <el-button v-if="!row.active" text size="small" :disabled="busy" @click="activate(row.id)">
+          <el-button v-if="!row.active" text :disabled="busy" @click="activate(row.id)">
             ○
           </el-button>
           <span v-else class="dot" title="默认模型：新会话用它">●</span>
@@ -233,36 +243,23 @@ onMounted(load)
 
       <el-table-column label="优先级" width="86" align="center">
         <template #default="{ row, $index }">
-          <template v-if="!row.preset">
-            <el-button
-              text
-              size="small"
-              :disabled="busy || $index === 0"
-              title="上移"
-              @click="move($index, -1)"
-            >
-              ↑
-            </el-button>
-            <el-button
-              text
-              size="small"
-              :disabled="busy || $index === models.length - 1"
-              title="下移"
-              @click="move($index, 1)"
-            >
-              ↓
-            </el-button>
-          </template>
-          <span v-else class="dim" title="预设的顺序由配置文件决定">—</span>
+          <el-button text :disabled="busy || $index === 0" title="上移" @click="move(row, -1)">
+            ↑
+          </el-button>
+          <el-button
+            text
+            :disabled="busy || $index === customModels.length - 1"
+            title="下移"
+            @click="move(row, 1)"
+          >
+            ↓
+          </el-button>
         </template>
       </el-table-column>
 
       <el-table-column label="名称" min-width="200">
         <template #default="{ row }">
-          <div class="nm">
-            {{ row.name || row.id }}
-            <el-tag v-if="row.preset" size="small" class="tag">预设</el-tag>
-          </div>
+          <div class="nm">{{ row.name || row.id }}</div>
           <div class="url">{{ row.url }}</div>
         </template>
       </el-table-column>
@@ -283,11 +280,8 @@ onMounted(load)
 
       <el-table-column label="" width="120" align="right">
         <template #default="{ row }">
-          <template v-if="!row.preset">
-            <el-button text size="small" :disabled="busy || editing" @click="openEdit(row)">编辑</el-button>
-            <el-button text size="small" type="danger" :disabled="busy" @click="remove(row)">删除</el-button>
-          </template>
-          <span v-else class="dim" title="预设写在 application.yml 里，界面只读">配置文件</span>
+          <el-button text :disabled="busy || editing" @click="openEdit(row)">编辑</el-button>
+          <el-button text type="danger" :disabled="busy" @click="remove(row)">删除</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -360,11 +354,6 @@ onMounted(load)
         <el-button type="primary" :loading="busy" @click="save">保存</el-button>
       </template>
     </el-dialog>
-
-    <p class="foot-tip">
-      一条记录 = 一个可用模型，保存后写入 <code>models.json</code>（与 WorkBuddy 同结构，可互换）。
-      列表顺序即优先级。
-    </p>
   </div>
 </template>
 
@@ -383,37 +372,27 @@ onMounted(load)
 }
 
 .path {
-  font-size: 11.5px;
+  font-size: 13.5px;
   color: var(--text-3);
   word-break: break-all;
 }
 
 .path code,
-.tip code,
-.foot-tip code {
+.tip code {
   background: var(--panel-2);
   padding: 1px 4px;
   border-radius: 3px;
 }
 
 .tip {
-  font-size: 11.5px;
+  font-size: 13px;
   line-height: 1.7;
 }
 
 .tip :deep(.el-alert__title) {
-  font-size: 11.5px;
+  font-size: 13px;
   line-height: 1.7;
   color: var(--text-2);
-}
-
-.tag {
-  margin-left: 6px;
-}
-
-.dim {
-  color: var(--text-3);
-  font-size: 11.5px;
 }
 
 .nm {
@@ -421,28 +400,33 @@ onMounted(load)
 }
 
 .url {
-  font-size: 11px;
+  font-size: 13.5px;
   color: var(--text-3);
   word-break: break-all;
 }
 
 .mono {
-  font-family: ui-monospace, Consolas, monospace;
-  font-size: 11.5px;
+  font-family: var(--el-font-family-mono);
+  font-size: 13.5px;
 }
 
 .dot {
   color: var(--el-color-primary);
 }
 
-.wrap :deep(.row-on) {
-  background: rgba(47, 107, 255, 0.06);
+.wrap :deep(.el-table) {
+  font-size: var(--fs-ui);
 }
 
-.foot-tip {
-  font-size: 11.5px;
-  color: var(--text-3);
-  line-height: 1.6;
-  margin: 0;
+/* 表头比正文略小一号、加字重，读起来才有层次 */
+.wrap :deep(.el-table th.el-table__cell) {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-2);
 }
+
+.wrap :deep(.row-on) {
+  background: rgba(38, 36, 31, 0.045);
+}
+
 </style>

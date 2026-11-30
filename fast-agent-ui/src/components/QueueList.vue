@@ -169,7 +169,6 @@ function onUp() {
   border: 1px solid var(--border);
   border-radius: 12px;
   padding: 8px 10px 6px;
-  box-shadow: var(--shadow);
 }
 
 .queue-head {
@@ -180,7 +179,7 @@ function onUp() {
 }
 
 .q-title {
-  font-size: 11.5px;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--text-2);
 }
@@ -190,7 +189,7 @@ function onUp() {
 }
 
 .q-tip {
-  font-size: 11px;
+  font-size: 12.5px;
   color: var(--text-3);
 }
 
@@ -205,7 +204,7 @@ function onUp() {
   gap: 6px;
   padding: 5px 4px;
   border-top: 1px solid var(--border);
-  font-size: 13px;
+  font-size: 14px;
   color: var(--text);
 }
 

@@ -128,32 +128,33 @@ function onClick(e) {
 }
 
 .text :deep(a) {
-  color: var(--primary);
+  color: var(--accent);
   text-decoration: none;
+  border-bottom: 1px solid rgba(180, 85, 45, 0.25);
 }
 
 .text :deep(a):hover {
-  text-decoration: underline;
+  border-bottom-color: var(--accent);
 }
 
 /* 行内代码 */
 .text :deep(code) {
-  background: #f6f8fb;
+  background: #f5f1ea;
   border: 1px solid var(--border);
   border-radius: 4px;
   padding: 0 4px;
-  font-family: Consolas, "Courier New", monospace;
+  font-family: var(--el-font-family-mono);
   font-size: 12.5px;
 }
 
 /* 代码块：markdown-it 输出 pre > code，要把行内代码的样子脱掉 */
 .text :deep(pre) {
-  background: #f6f8fb;
+  background: #f5f1ea;
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 10px 12px;
   margin: 8px 0;
-  font-family: Consolas, "Courier New", monospace;
+  font-family: var(--el-font-family-mono);
   font-size: 12.5px;
   line-height: 1.6;
   white-space: pre-wrap;
@@ -185,7 +186,7 @@ function onClick(e) {
 }
 
 .text :deep(th) {
-  background: #f6f8fb;
+  background: #f5f1ea;
   font-weight: 600;
 }
 </style>

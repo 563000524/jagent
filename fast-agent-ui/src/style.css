@@ -4,37 +4,82 @@
  * 控件的长相交给 Element Plus —— 这里**不要**再写 button / input 这类裸标签规则：
  * EP 的按钮也是 <button>，一条全局 padding 就能把组件的内边距顶掉。
  * 需要改 EP 的外观就覆盖它的 CSS 变量（下面 --el-* 那一组）。
+ *
+ * 视觉基调（参考 Claude / Codex）：暖中性灰底、纯白面板、1px 细边框、几乎不用阴影，
+ * 唯一彩色是低饱和陶土（--accent），只用在光标、链接、选中态这些点缀上。
+ * 深墨（--primary）承担按钮与强调文字 —— 比高饱和蓝更安静，也更耐看。
  */
 :root {
-  --bg: #f4f6fa;
+  /* 底色与面板 */
+  --bg: #f7f5f1;
+  --bg-sidebar: #f2efe9;
   --panel: #ffffff;
-  --panel-2: #fafbfd;
-  --border: #e5e8ef;
-  --text: #1f2329;
-  --text-2: #6b7280;
-  --text-3: #9aa1ad;
-  --primary: #2f6bff;
-  --primary-soft: #eaf1ff;
-  --danger: #e5484d;
-  --radius: 10px;
-  --shadow: 0 1px 3px rgba(20, 30, 60, 0.06), 0 6px 20px rgba(20, 30, 60, 0.05);
+  --panel-2: #faf8f5;
 
-  /* Element Plus 主题：主色、圆角、边框色与上面保持一致 */
-  --el-color-primary: #2f6bff;
-  --el-color-primary-light-3: #5c8cff;
-  --el-color-primary-light-5: #8cb0ff;
-  --el-color-primary-light-7: #bcd0ff;
-  --el-color-primary-light-8: #d3e0ff;
-  --el-color-primary-light-9: #eaf1ff;
-  --el-color-primary-dark-2: #245ce0;
-  --el-color-danger: #e5484d;
+  /* 线与字 */
+  --border: #e6e1d8;
+  --border-strong: #d6cfc2;
+  --text: #26241f;
+  --text-2: #5f5b53;
+  --text-3: #918b80;
+
+  /* 主色（按钮 / 强调文字）与点缀色（光标 / 链接 / hover） */
+  --primary: #2b2823;
+  --primary-hover: #16140f;
+  --primary-soft: #efece6;
+  --accent: #b4552d;
+  --accent-soft: #f6ece5;
+  --danger: #b4382f;
+
+  --radius: 10px;
+  --radius-lg: 14px;
+  /* 阴影只用在浮层（下拉、右键菜单）：页面里的卡片一律靠边框分隔 */
+  --shadow: 0 1px 2px rgba(38, 36, 31, 0.05), 0 8px 24px rgba(38, 36, 31, 0.08);
+  --ring: 0 0 0 3px rgba(180, 85, 45, 0.12);
+
+  /* Element Plus 主题：与上面保持一致 */
+  --el-color-primary: #2b2823;
+  --el-color-primary-light-3: #6b6965;
+  --el-color-primary-light-5: #959491;
+  --el-color-primary-light-7: #bfbebd;
+  --el-color-primary-light-8: #d5d4d3;
+  --el-color-primary-light-9: #eaeae9;
+  --el-color-primary-dark-2: #22201c;
+  --el-color-danger: #b4382f;
+  --el-color-danger-light-9: #f9ecea;
+  --el-color-success: #4a7c59;
+  --el-color-success-light-9: #eef4ef;
+  --el-color-warning: #9a7b33;
+  --el-color-warning-light-9: #f7f2e6;
+  --el-color-info: #6b655c;
+  --el-color-info-light-9: #f2f0ec;
+
   --el-border-radius-base: 8px;
-  --el-border-color: #e5e8ef;
-  --el-border-color-light: #eceff5;
-  --el-text-color-primary: #1f2329;
-  --el-text-color-regular: #4b5563;
-  --el-font-size-base: 13px;
-  --el-font-family: "Microsoft YaHei", "PingFang SC", "Segoe UI", system-ui, sans-serif;
+  --el-border-radius-small: 6px;
+  --el-border-color: #e6e1d8;
+  --el-border-color-light: #eeeae3;
+  --el-border-color-lighter: #f2efe9;
+  --el-fill-color-blank: #ffffff;
+  --el-fill-color-light: #faf8f5;
+  --el-fill-color-lighter: #faf8f5;
+  --el-bg-color: #ffffff;
+  --el-bg-color-overlay: #ffffff;
+  --el-text-color-primary: #26241f;
+  --el-text-color-regular: #4a463f;
+  --el-text-color-secondary: #5f5b53;
+  --el-text-color-placeholder: #a8a29a;
+  /* 全站基准字号：和对话正文（14.5px）对齐，界面文字统一 14px，
+     不要再在组件里写 12px 以下的正文字号 —— 那会比消息区明显发灰发小 */
+  --fs-body: 14.5px;
+  --fs-ui: 14px;
+  --fs-meta: 12.5px;
+  --el-font-size-base: 14px;
+  --el-font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei",
+    "Hiragino Sans GB", system-ui, sans-serif;
+  --el-font-family-mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas,
+    "Liberation Mono", monospace;
+  --el-box-shadow-light: 0 1px 2px rgba(38, 36, 31, 0.05), 0 8px 24px rgba(38, 36, 31, 0.08);
+  --el-box-shadow: 0 1px 2px rgba(38, 36, 31, 0.05), 0 12px 32px rgba(38, 36, 31, 0.1);
 }
 
 * {
@@ -50,26 +95,78 @@ body,
 
 body {
   font-family: var(--el-font-family);
-  font-size: 14px;
+  font-size: var(--fs-ui);
   color: var(--text);
   background: var(--bg);
   -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
 
+/* 选中文字用点缀色，比默认蓝更贴整体色调 */
+::selection {
+  background: rgba(180, 85, 45, 0.16);
+}
+
+/* 滚动条做细、做淡：正文区滚动条太粗会让留白显得脏 */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 10px;
+  height: 10px;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #d5dae4;
-  border-radius: 4px;
+  background: transparent;
+  border: 3px solid transparent;
+  border-radius: 8px;
+  background-clip: content-box;
+  box-shadow: inset 0 0 0 10px rgba(38, 36, 31, 0.16);
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #c2c9d6;
+  box-shadow: inset 0 0 0 10px rgba(38, 36, 31, 0.28);
 }
 
 ::-webkit-scrollbar-track {
   background: transparent;
+}
+
+/* 按钮按下时不要出现浏览器默认的高亮框 */
+button,
+.el-button {
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* 用户菜单（左下角用户块弹出）：EP 的下拉默认很窄、行距紧，这里放宽到和主界面同字号。
+   popper 是 teleport 到 body 的，scoped 样式管不到，所以写在全局里，用 popper-class 定位。 */
+.user-menu .el-dropdown-menu {
+  /* 和侧边栏同宽（260px），看起来像从用户块里「拉出来」的一张同尺寸菜单 */
+  width: 260px;
+  padding: 6px;
+}
+
+.user-menu .el-dropdown-menu__item {
+  padding: 9px 12px;
+  font-size: var(--fs-ui);
+  line-height: 1.4;
+  border-radius: 7px;
+}
+
+/* 配置弹框：整框高度写死，切标签 / 增删模型都不许跳。
+   EP 的 dialog 是 teleport 到 body 的，body 高度靠内容撑；只给 .el-dialog__body 定高
+   没用 —— header 与内容的内外边距仍会让整体高度浮动，所以这里把 .el-dialog 变成
+   flex 纵向容器、body 吃满剩余高度，超出的内容在 body 内滚动。 */
+.config-dialog {
+  height: 72vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.config-dialog .el-dialog__header {
+  flex: none;
+}
+
+.config-dialog .el-dialog__body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
 }

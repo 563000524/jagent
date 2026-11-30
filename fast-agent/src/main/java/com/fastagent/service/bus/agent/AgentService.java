@@ -11,6 +11,11 @@ import com.fastagent.service.biz.group.GroupService;
 import com.fastagent.service.biz.model.ModelsService;
 import com.fastagent.service.bus.artifact.ArtifactService;
 import com.fastagent.service.external.tool.ArtifactTool;
+import com.fastagent.service.external.tool.PowerShellTool;
+import com.fastagent.service.external.tool.TaskBoardTool;
+import com.fastagent.service.external.tool.ViewImageTool;
+import com.fastagent.service.external.tool.WidgetTool;
+import com.fastagent.service.external.tool.DeferredTool;
 import io.agentscope.core.model.GenerateOptions;
 import io.agentscope.core.model.Model;
 import io.agentscope.core.permission.PermissionContextState;
@@ -65,6 +70,16 @@ public class AgentService {
     private ArtifactService artifacts;
     @Autowired
     private ArtifactTool artifactTool;
+    @Autowired
+    private PowerShellTool powerShellTool;
+    @Autowired
+    private TaskBoardTool taskBoardTool;
+    @Autowired
+    private ViewImageTool viewImageTool;
+    @Autowired
+    private WidgetTool widgetTool;
+    @Autowired
+    private DeferredTool deferredTool;
     private final Map<String, HarnessAgent> cache = new ConcurrentHashMap<>();
 
     /**
@@ -267,6 +282,13 @@ public class AgentService {
     private Toolkit ownToolkit() {
         Toolkit toolkit = new Toolkit();
         toolkit.registerTool(artifactTool);
+        // WorkBuddy 同能力的补充工具：PowerShell、本地任务板
+        // 交付只有 deliver_file 一个入口（content 或 path 二选一），不另设 present_files
+        toolkit.registerTool(powerShellTool);
+        toolkit.registerTool(taskBoardTool);
+        toolkit.registerTool(viewImageTool);
+        toolkit.registerTool(widgetTool);
+        toolkit.registerTool(deferredTool);
         return toolkit;
     }
 

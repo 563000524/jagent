@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { api, logFrontend } from '../api/bridge'
 import MarkdownBlock from './MarkdownBlock.vue'
 import FileCard from './FileCard.vue'
+import WidgetBlock from './WidgetBlock.vue'
 import BrandMark from './BrandMark.vue'
 import QueueList from './QueueList.vue'
 
@@ -22,7 +23,9 @@ const props = defineProps({
   /** 外层刚从队列里自动发出的一条：`{ sid, text, at }`，用来补一条本地用户气泡 */
   queueSent: { type: Object, default: null },
   /** 队列被「停止」打断后暂停自动出队，等用户点「继续发送」 */
-  queuePaused: { type: Boolean, default: false }
+  queuePaused: { type: Boolean, default: false },
+  /** 当前模型的账户余额 `{ ok, available, currency, total, granted, toppedUp, message }`，null 表示还没查 */
+  balance: { type: Object, default: null }
 })
 const emit = defineEmits([
   'send',
@@ -36,6 +39,8 @@ const emit = defineEmits([
   'queue-remove',
   'queue-reorder',
   'queue-resume',
+  /** 点余额数字：外层重新查一次 */
+  'refresh-balance',
   /** 权威历史重载完成（带 sessionId）：外层排队中的下一条要等这一跳 */
   'reloaded'
 ])
@@ -43,6 +48,14 @@ const emit = defineEmits([
 const messages = ref([])
 const pending = ref([])
 const input = ref('')
+/**
+ * 各会话的输入草稿：`sessionId -> 文字`。
+ *
+ * <p>ChatPanel 是常驻组件（切会话不销毁），只有一个 input，切走时把用户打的半截话
+ * 收进这里、切回来再还原 —— 否则 A 会话的草稿会跟着跑到 B 会话的输入框里。
+ * 只在内存里，刷新页面即丢（不做跨设备持久化）。
+ */
+const drafts = {}
 const scroller = ref(null)
 const box = ref(null)
 
@@ -64,6 +77,28 @@ let loadedTurns = 0
 // ---------- 模型下拉 ----------
 //
 // 分组切换/新建只在左侧栏做，输入框这里只留「这一轮用哪个模型」。
+
+/** 币种符号：DeepSeek 国内账号是 CNY，美元账号是 USD */
+const balanceSymbol = computed(() => (props.balance?.currency === 'USD' ? '$' : '¥'))
+/** 余额只显示总余额，明细放 title —— 这里空间很窄，多一个数字就挤到发送按钮 */
+const balanceText = computed(() => {
+  const b = props.balance
+  return b?.ok ? `${balanceSymbol.value}${b.total}` : ''
+})
+/** 悬停提示：明细 + 失败原因 + 「点击刷新」 */
+const balanceTitle = computed(() => {
+  const b = props.balance
+  if (!b) return '正在查询余额…'
+  if (!b.ok) return `${b.message || '余额不可用'}\n点击重试`
+  const s = balanceSymbol.value
+  return [
+    `总余额 ${s}${b.total}`,
+    `赠送 ${s}${b.granted}`,
+    `充值 ${s}${b.toppedUp}`,
+    b.available ? '' : '余额不足，调用会被服务商拒绝',
+    '点击刷新'
+  ].filter(Boolean).join('\n')
+})
 
 // ---------- 滚动跟随 ----------
 //
@@ -121,9 +156,7 @@ async function loadOlder() {
       before: oldestBefore,
       limit: PAGE
     })
-    const older = (page?.messages || []).map((m) =>
-      m.role === 'assistant' ? { ...m, meta: metaParts(m) } : m
-    )
+    const older = (page?.messages || []).map(withMeta)
     if (older.length) {
       messages.value = [...older, ...messages.value]
       loadedTurns += page?.count || 0
@@ -237,7 +270,9 @@ function commonRatio(a, b) {
 const composing = ref(false)
 
 const items = computed(() => {
-  const list = [...messages.value, ...pending.value]
+  // pending 里是「刚发出去、还没落库」的几条用户消息：条数很少，这里现算 meta 不会影响性能；
+  // 历史消息的 meta 已经在 load() 时算好挂上（见 withMeta 的注释）。
+  const list = [...messages.value, ...pending.value.map(withMeta)]
   const st = props.stream
   if (!st) return list
 
@@ -255,7 +290,8 @@ const items = computed(() => {
     // 本轮的工具调用过程（AgentScope 的 TOOL_CALL_* / TOOL_RESULT_* 事件）
     tools: st.tools || [],
     // 本轮涉及的文件（来自事件流的 CUSTOM(file)，见 GroupView 的事件订阅）
-    files: st.files || []
+    files: st.files || [],
+    widgets: st.widgets || []
   }
 
   if (!st.running && !st.content && !st.reasoning && !live.tools.length) {
@@ -269,16 +305,17 @@ const items = computed(() => {
   // 那时不要再叠一条 —— 否则界面上会出现两条一模一样的回答。
   const last = list[list.length - 1]
   if (!st.running && last && last.role === 'assistant' && sameAnswer(last.content, st.content)) {
-    // 并进权威那条的只有「本轮过程信息」：耗时（后端不落盘）、思考与工具调用（会话状态里没有）
-    return [
-      ...list.slice(0, -1),
-      {
-        ...last,
-        durationMs: last.durationMs || live.durationMs,
-        reasoning: last.reasoning || live.reasoning,
-        tools: live.tools.length ? live.tools : last.tools
-      }
-    ]
+    // 并进权威那条的只有「本轮过程信息」：耗时（前端自算或刚落盘）、思考与工具调用（会话状态里没有）
+    const merged = {
+      ...last,
+      durationMs: last.durationMs || live.durationMs,
+      reasoning: last.reasoning || live.reasoning,
+      tools: live.tools.length ? live.tools : last.tools
+    }
+    // meta 是加载时算好挂在消息上的，这里 durationMs 变了就必须重算，
+    // 否则耗时永远不会出现在那行小字里（只有最后一条，开销可以忽略）
+    merged.meta = metaParts(merged)
+    return [...list.slice(0, -1), merged]
   }
 
   // 走到这里说明两份正文没能对上，界面上会多出一条。记一条日志便于定位：
@@ -301,11 +338,17 @@ function fmtTime(s) {
   if (!s) return ''
   const d = new Date(s)
   if (!isNaN(d.getTime())) {
-    return d.toLocaleTimeString('zh-CN', { hour12: false })
+    const p = (n) => String(n).padStart(2, '0')
+    // 日期 + 分钟精度。秒对聊天记录没有信息量，但日期必须有：
+    // 跨天回看时只有 "15:01" 根本分不清是哪天。
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ` +
+      `${p(d.getHours())}:${p(d.getMinutes())}`
   }
-  // 后端给的可能已是可读串（如 "2026-09-24 17:00:00"），WebKit 解析不了就抓时间部分
-  const m = String(s).match(/(\d{1,2}:\d{2}(:\d{2})?)/)
-  return m ? m[1] : String(s)
+  // 后端给的可能已是可读串（如 "2026-11-30 15:01:12"），WebKit 解析不了就截到分钟
+  const m = String(s).match(/(\d{4}-\d{2}-\d{2})[ T](\d{1,2}:\d{2})/)
+  if (m) return `${m[1]} ${m[2]}`
+  const hm = String(s).match(/(\d{1,2}:\d{2})/)
+  return hm ? hm[1] : String(s)
 }
 
 function fmtDuration(ms) {
@@ -328,6 +371,18 @@ function metaParts(m) {
     out.push(m.totalTokens.toLocaleString() + ' tokens')
   }
   return out
+}
+
+/**
+ * 预先把 meta 挂到消息上（用户提问和模型回答都要）。
+ *
+ * <p>用户消息只有时间，没有耗时 / token —— {@link metaParts} 对这些字段本来就取不到，会自然跳过。
+ *
+ * <p>必须在加载时算一次而不是模板里现算：流式期间每帧都会重渲染整个列表，
+ * 几十条历史消息 × 每秒几十次格式化会明显吃主线程（见 load() 里的注释）。
+ */
+function withMeta(m) {
+  return m.role === 'assistant' || m.role === 'user' ? { ...m, meta: metaParts(m) } : m
 }
 
 // ---------- 工具调用卡片 ----------
@@ -412,7 +467,7 @@ async function load(keepWindow = false) {
     // 放到模板里现算的话，流式期间每次重渲染都要对**每一条**历史回答重算
     // （toLocaleTimeString 不便宜），几十条 × 每秒几十次会明显吃主线程。
     // 文件（files）由后端按轮次挂好，这里不再拼。
-    const msgs = list.map((m) => (m.role === 'assistant' ? { ...m, meta: metaParts(m) } : m))
+    const msgs = list.map(withMeta)
     messages.value = msgs
     pending.value = []
     hasMore.value = !!page?.hasMore
@@ -434,7 +489,10 @@ async function load(keepWindow = false) {
 
 watch(
   () => props.sessionId,
-  () => {
+  (sid, prevSid) => {
+    // 草稿按会话存：先把当前会话打了一半的收起来，再还原目标会话的
+    if (prevSid) drafts[prevSid] = input.value
+    input.value = drafts[sid] || ''
     pending.value = []
     // 换会话：跟随状态归位，新会话从底部开始看
     stickBottom.value = true
@@ -474,7 +532,7 @@ watch(
   () => {
     const v = props.queueSent
     if (!v || v.sid !== props.sessionId || !v.text) return
-    pending.value.push({ role: 'user', content: v.text })
+    pending.value.push({ role: 'user', content: v.text, timestamp: new Date().toISOString() })
     nextTick(scrollToBottom)
   }
 )
@@ -490,11 +548,12 @@ function submit() {
   const text = input.value.trim()
   if (!text) return
   input.value = ''
+  drafts[props.sessionId] = ''
   if (running.value || props.queue.length) {
     emit('enqueue', text)
     return
   }
-  pending.value.push({ role: 'user', content: text })
+  pending.value.push({ role: 'user', content: text, timestamp: new Date().toISOString() })
   emit('send', text)
   // 自己发的消息：无条件回到底部并恢复跟随
   nextTick(() => scrollToBottom(true))
@@ -520,6 +579,7 @@ function onKeydown(e) {
 
 function useSuggestion(text) {
   input.value = text
+  drafts[props.sessionId] = text
   nextTick(() => box.value?.focus())
 }
 
@@ -543,24 +603,20 @@ onMounted(() => scrollToBottom(true))
         <h2 class="welcome-title">有什么可以帮你？</h2>
         <p class="welcome-sub">公文写作、会议纪要、数据汇总、代码改动 —— 在你选的项目目录里直接动手</p>
         <div class="suggestions">
-          <el-card
+          <button
             v-for="s in suggestions"
             :key="s.text"
+            type="button"
             class="suggestion"
-            shadow="hover"
             @click="useSuggestion(s.text)"
           >
             <span class="ico">{{ s.icon }}</span>
             <span class="txt">{{ s.text }}</span>
-          </el-card>
+          </button>
         </div>
       </div>
 
       <div v-for="(m, i) in items" :key="i" class="row" :class="m.role">
-        <div v-if="m.role === 'assistant'" class="avatar assistant">
-          <BrandMark :size="28" />
-        </div>
-
         <div class="bubble">
           <el-collapse v-if="m.reasoning" class="reasoning">
             <el-collapse-item title="思考过程" name="r">
@@ -592,6 +648,14 @@ onMounted(() => scrollToBottom(true))
 
           <span v-if="m.streaming" class="caret"></span>
 
+          <!-- 模型生成的卡片：来自事件流里的 CUSTOM(widget) 事件 -->
+          <WidgetBlock
+            v-for="w in m.widgets || []"
+            :key="w.key"
+            :title="w.title"
+            :code="w.code"
+          />
+
           <!-- 本轮涉及的文件：来自事件流里的 CUSTOM(file) 事件 -->
           <div v-if="m.files && m.files.length" class="files">
             <FileCard
@@ -614,7 +678,10 @@ onMounted(() => scrollToBottom(true))
           </div>
         </div>
 
-        <div v-if="m.role === 'user'" class="avatar user">我</div>
+        <!-- 提问的时间放在气泡外面、下方右对齐：气泡里只留问题本身，时间不该跟着背景色走 -->
+        <div v-if="m.role === 'user' && m.meta && m.meta.length" class="meta meta-outside">
+          <span v-for="(p, pi) in m.meta" :key="pi">{{ p }}</span>
+        </div>
       </div>
     </div>
 
@@ -646,6 +713,13 @@ onMounted(() => scrollToBottom(true))
 
         <div class="composer-actions">
           <div class="composer-right">
+            <span
+              v-if="balanceText"
+              class="balance-chip"
+              :class="{ low: balance && !balance.available }"
+              :title="balanceTitle"
+              @click="emit('refresh-balance')"
+            >{{ balanceText }}</span>
             <el-select
               v-if="models.length"
               :model-value="modelId"
@@ -701,152 +775,163 @@ onMounted(() => scrollToBottom(true))
   min-height: 0;
 }
 
+/*
+ * 宽度：与输入框同一套规则 —— 左右各留 6%，随窗口按比例走（88%）。
+ * 不再锁 760px 死宽：宽屏用户嫌窄，窄屏又白占两侧留白。
+ */
 .messages {
   flex: 1;
   overflow-y: auto;
-  padding: 24px 28px 8px;
+  padding: 28px 6% 8px;
   /* 不要用 scroll-behavior: smooth：跟随滚动每 16ms 拨一次 scrollTop，
      平滑动画会被反复打断重启，WebKit 里表现为整页动画不停 + 用户滚轮被顶回去 */
 }
 
 .older {
-  margin: 0 auto 14px;
+  margin: 0 auto 20px;
   width: fit-content;
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--text-3);
   cursor: pointer;
   user-select: none;
-  padding: 4px 10px;
-  border-radius: 10px;
+  padding: 5px 12px;
+  border-radius: 20px;
+  border: 1px solid var(--border);
+  background: var(--panel);
 }
 
 .older:hover {
   color: var(--text-2);
-  background: var(--panel-2);
+  border-color: var(--border-strong);
 }
 
 /* ---------- 空态 ---------- */
+
 .welcome {
-  max-width: 640px;
-  margin: 7vh auto 0;
-  text-align: center;
+  max-width: 620px;
+  margin: 9vh auto 0;
   display: flex;
   flex-direction: column;
   align-items: center;
+  text-align: center;
 }
 
 .welcome-title {
-  margin: 14px 0 6px;
-  font-size: 20px;
-  font-weight: 650;
+  margin: 18px 0 8px;
+  font-size: 23px;
+  font-weight: 600;
+  letter-spacing: -0.2px;
   color: var(--text);
 }
 
 .welcome-sub {
-  margin: 0 0 22px;
+  margin: 0 0 30px;
   color: var(--text-3);
-  font-size: 13px;
+  font-size: 14.5px;
+  line-height: 1.7;
 }
 
 .suggestions {
   width: 100%;
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 10px;
+  gap: 8px;
   text-align: left;
 }
 
+/* 建议项：描边按钮，和输入框同一套圆角与边框，不加重阴影 */
 .suggestion {
-  cursor: pointer;
-  border-radius: var(--radius);
-}
-
-.suggestion :deep(.el-card__body) {
   display: flex;
-  gap: 8px;
   align-items: flex-start;
+  gap: 9px;
   padding: 12px 14px;
-  font-size: 13px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--panel);
   color: var(--text-2);
+  font-family: inherit;
+  font-size: 14.5px;
+  line-height: 1.6;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
 }
 
-.suggestion:hover :deep(.el-card__body) {
-  color: var(--el-color-primary);
+.suggestion:hover {
+  border-color: var(--border-strong);
+  background: var(--panel-2);
+  color: var(--text);
 }
 
 .suggestion .ico {
-  line-height: 1.4;
   flex: none;
+  line-height: 1.4;
+  opacity: 0.75;
 }
 
 /* ---------- 消息 ---------- */
 
 .row {
   display: flex;
-  gap: 10px;
-  margin-bottom: 18px;
-  align-items: flex-start;
+  margin-bottom: 22px;
 }
 
 .row.user {
   justify-content: flex-end;
+  /* 时间行在气泡下方（.meta-outside 绝对定位），这里给它留出高度 */
+  position: relative;
+  padding-bottom: 15px;
+  margin-bottom: 8px;
 }
 
-.avatar {
-  width: 28px;
-  height: 28px;
-  flex: 0 0 28px;
-  border-radius: 8px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 11px;
-  font-weight: 600;
-}
-
-.avatar.user {
-  background: #e7ebf5;
-  color: var(--text-2);
-}
-
+/* 助手：没有气泡、没有头像 —— 正文直接铺在底色上，最接近文档的读感 */
 .bubble {
-  max-width: 74%;
-  padding: 10px 14px;
-  border-radius: var(--radius);
-  background: var(--panel);
-  border: 1px solid var(--border);
-  box-shadow: var(--shadow);
-  line-height: 1.7;
+  max-width: 100%;
+  font-size: 14.5px;
+  line-height: 1.75;
+  color: var(--text);
   word-break: break-word;
 }
 
+/* 用户：右侧浅暖灰块，无边框无阴影，靠底色区分说话方 */
 .row.user .bubble {
-  background: var(--el-color-primary);
-  border-color: var(--el-color-primary);
-  color: #fff;
-  box-shadow: none;
+  max-width: 80%;
+  padding: 9px 15px;
+  border-radius: 14px;
+  border-top-right-radius: 5px;
+  background: #ebe6dd;
+  color: var(--text);
+}
+
+/* 气泡外的时间行：贴着行的右下角 */
+.meta-outside {
+  position: absolute;
+  right: 2px;
+  bottom: 0;
+  margin-top: 0;
+  font-size: 10.5px;
 }
 
 /* 系统提示（如「较早的对话已压缩」）：居中的一行小字，不像任何一方说的话 */
 .row.system {
   justify-content: center;
-  margin-bottom: 14px;
+  margin-bottom: 18px;
 }
 
 .row.system .bubble {
   max-width: 82%;
-  padding: 6px 12px;
+  padding: 4px 12px;
+  border-radius: 20px;
   background: transparent;
   border: 1px dashed var(--border);
-  box-shadow: none;
   color: var(--text-3);
-  font-size: 12px;
+  font-size: 12.5px;
   line-height: 1.6;
   text-align: center;
 }
 
 .text {
-  line-height: 1.7;
+  line-height: 1.75;
   word-break: break-word;
 }
 
@@ -854,25 +939,31 @@ onMounted(() => scrollToBottom(true))
   white-space: pre-wrap;
 }
 
-/* ---------- 思考过程 / 工具调用（用 el-collapse，压到「一行小标题」的密度） ---------- */
+/* ---------- 思考过程 / 工具调用（压到「一行小标题」的密度） ---------- */
 
 .reasoning,
 .tools {
-  margin-bottom: 8px;
+  margin-bottom: 10px;
   border: none;
 }
 
 .reasoning :deep(.el-collapse-item__header),
 .tools :deep(.el-collapse-item__header) {
   height: auto;
-  min-height: 28px;
-  padding: 2px 8px;
-  font-size: 12.5px;
-  line-height: 1.6;
+  min-height: 26px;
+  padding: 0 8px 0 2px;
+  font-size: 13px;
+  line-height: 1.9;
   color: var(--text-3);
-  background: var(--panel-2);
-  border: 1px solid var(--border);
-  border-radius: 7px;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+}
+
+.reasoning :deep(.el-collapse-item__header:hover),
+.tools :deep(.el-collapse-item__header:hover) {
+  background: rgba(38, 36, 31, 0.035);
+  color: var(--text-2);
 }
 
 .tools :deep(.el-collapse-item__header) {
@@ -887,24 +978,26 @@ onMounted(() => scrollToBottom(true))
 
 .reasoning :deep(.el-collapse-item__content),
 .tools :deep(.el-collapse-item__content) {
-  padding: 6px 2px 2px;
-  font-size: 12.5px;
+  padding: 4px 2px 6px;
+  font-size: 13px;
 }
 
 .reasoning-body {
   white-space: pre-wrap;
-  color: var(--text-2);
+  color: var(--text-3);
   border-left: 2px solid var(--border);
-  padding-left: 8px;
+  padding-left: 10px;
+  line-height: 1.7;
 }
 
 .tools :deep(.el-collapse-item) {
-  margin-bottom: 4px;
+  margin-bottom: 2px;
 }
 
 .tool-ico {
   flex: none;
-  margin-right: 5px;
+  margin-right: 6px;
+  opacity: 0.8;
 }
 
 .tool-name {
@@ -913,12 +1006,13 @@ onMounted(() => scrollToBottom(true))
 
 .tool-tag {
   margin-left: 8px;
-  transform: scale(0.9);
+  transform: scale(0.88);
+  transform-origin: left center;
 }
 
 .tool-line {
   display: flex;
-  gap: 6px;
+  gap: 8px;
   margin-top: 4px;
   align-items: baseline;
   color: var(--text-3);
@@ -929,8 +1023,8 @@ onMounted(() => scrollToBottom(true))
 }
 
 .tool-line code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12px;
+  font-family: var(--el-font-family-mono);
+  font-size: 11.5px;
   white-space: pre-wrap;
   word-break: break-all;
   color: var(--text-2);
@@ -942,7 +1036,7 @@ onMounted(() => scrollToBottom(true))
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin-top: 8px;
+  margin-top: 10px;
 }
 
 .files :deep(.file-card) {
@@ -952,11 +1046,12 @@ onMounted(() => scrollToBottom(true))
 
 .caret {
   display: inline-block;
-  width: 7px;
-  height: 14px;
-  background: var(--el-color-primary);
+  width: 2px;
+  height: 15px;
+  margin-left: 2px;
+  background: var(--accent);
   vertical-align: -2px;
-  animation: blink 1s steps(2) infinite;
+  animation: blink 1.1s steps(2) infinite;
 }
 
 @keyframes blink {
@@ -966,18 +1061,19 @@ onMounted(() => scrollToBottom(true))
 }
 
 .err {
-  margin-top: 8px;
-  padding: 4px 10px;
+  margin-top: 10px;
+  padding: 6px 12px;
+  border-radius: 8px;
 }
 
+/* 元信息（模型 / 耗时 / token）：等宽小字，像一条注脚 */
 .meta {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  margin-top: 9px;
-  padding-top: 7px;
-  border-top: 1px dashed var(--border);
+  margin-top: 10px;
+  font-family: var(--el-font-family-mono);
   font-size: 11px;
   color: var(--text-3);
   user-select: text;
@@ -992,30 +1088,41 @@ onMounted(() => scrollToBottom(true))
 /* ---------- 输入区 ---------- */
 
 .composer {
-  padding: 10px 28px 20px;
+  /* 输入框不再跟正文共用 760px 阅读栏：左右各留 6%，宽度随窗口走（88%）。
+     正文仍是窄栏 —— 读长文要短行，写输入要顺手，两者目的不同。 */
+  padding: 10px 6% 22px;
 }
 
 .composer-box {
   background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 8px 12px 8px;
-  box-shadow: var(--shadow);
-  transition: border-color 0.15s;
+  border-radius: 14px;
+  padding: 10px 12px 8px;
+  transition: border-color 0.15s, box-shadow 0.15s;
 }
 
+/* 聚焦时不换色、只加深边框 + 一圈极淡的暖色光晕 */
 .composer-box:focus-within {
-  border-color: var(--el-color-primary-light-5);
+  border-color: var(--border-strong);
+  box-shadow: var(--ring);
 }
 
-/* 输入框自己去边框：外层盒子已经是「输入框」了，再套一层边框会变成双线 */
+/* 输入框自己去边框：外层盒子已经是「输入框」了，再套一层边框会变成双线。
+   rows=2 的默认高度约 48px，这里用 min-height 抬到 62px（约 +30%），
+   比直接改 rows=3（+50%）更贴需求。 */
 .composer-input :deep(.el-textarea__inner) {
   border: none;
   box-shadow: none;
-  padding: 4px 0 6px;
+  padding: 4px 2px 6px;
   background: transparent;
-  font-size: 13.5px;
+  font-size: 14.5px;
   line-height: 1.7;
+  color: var(--text);
+  min-height: 62px;
+}
+
+.composer-input :deep(.el-textarea__inner::placeholder) {
+  color: var(--text-3);
 }
 
 .composer-actions {
@@ -1027,7 +1134,6 @@ onMounted(() => scrollToBottom(true))
   padding-top: 6px;
 }
 
-/* 模型选择与发送按钮一起靠右 */
 .composer-right {
   display: flex;
   align-items: center;
@@ -1041,7 +1147,42 @@ onMounted(() => scrollToBottom(true))
 }
 
 .model-pick {
-  width: 190px;
+  width: 186px;
+}
+
+.model-pick :deep(.el-select__wrapper) {
+  box-shadow: none;
+  background: transparent;
+  border: 1px solid transparent;
+}
+
+.model-pick :deep(.el-select__wrapper:hover) {
+  background: rgba(38, 36, 31, 0.04);
+}
+
+/*
+ * 余额：跟模型下拉同一行的次要信息。
+ * 用 --text-3 的灰、12px，不加底色 —— 它只是「看一眼」的信息，不该和发送按钮抢注意力。
+ * 余额不足时才染成 danger 色。
+ */
+.balance-chip {
+  font-size: 12px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  padding: 2px 4px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.15s, background 0.15s;
+}
+
+.balance-chip:hover {
+  color: var(--text-2);
+  background: rgba(38, 36, 31, 0.04);
+}
+
+.balance-chip.low {
+  color: var(--danger);
 }
 
 .send-btns {
@@ -1049,5 +1190,12 @@ onMounted(() => scrollToBottom(true))
   align-items: center;
   gap: 8px;
   flex: none;
+}
+
+.send-btns :deep(.el-button) {
+  height: 32px;
+  padding: 0 16px;
+  border-radius: 9px;
+  font-size: 13px;
 }
 </style>

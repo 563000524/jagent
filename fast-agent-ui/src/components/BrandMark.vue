@@ -1,6 +1,6 @@
 <script setup>
 /**
- * 品牌图标（JAgent）：圆角渐变小方块 + 白色 J。
+ * 品牌图标（JAgent）：圆角渐变（陶土色）小方块 + 白色 J。
  *
  * 用内联 SVG 而不是位图：任意尺寸都清晰，也不用往 `public/` 里塞多份不同分辨率的图。
  * 渐变 id 必须每个实例唯一 —— 同一页面出现两个同名 `<defs>` 时，浏览器只认第一个。
@@ -25,8 +25,8 @@ const gid = `jagent-mark-${++seq}`
   >
     <defs>
       <linearGradient :id="gid" x1="0" y1="0" x2="32" y2="32" gradientUnits="userSpaceOnUse">
-        <stop offset="0" stop-color="#5b8cff" />
-        <stop offset="1" stop-color="#2450d8" />
+        <stop offset="0" stop-color="#c06a3f" />
+        <stop offset="1" stop-color="#8f3d1c" />
       </linearGradient>
     </defs>
     <rect x="0" y="0" width="32" height="32" rx="9.5" :fill="`url(#${gid})`" />

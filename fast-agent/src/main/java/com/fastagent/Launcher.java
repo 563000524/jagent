@@ -40,6 +40,7 @@ public class Launcher {
 
         try {
             MainWindow.setPort(port);
+            MainWindow.setVersion(resolveVersion(ctx));
             Application.launch(MainWindow.class, args);
             AppLog.info("窗口已关闭，正常退出");
         } catch (Throwable t) {
@@ -49,5 +50,21 @@ public class Launcher {
             AppLog.info("Spring 容器已关闭");
             AppLog.close();
         }
+    }
+
+    /**
+     * 版本号只在 pom 里写一份：application.yml 用 {@code @project.version@} 占位，
+     * 由 Maven 资源过滤（spring-boot-starter-parent 默认 {@code @} 分隔符）替换进来。
+     *
+     * <p>兜底：IDE 若直接把源目录的 yml 拷过去、没跑过滤，读出来还是 {@code @project.version@}
+     * 这串字面量 —— 那种情况下显示 {@code dev}，别把占位符摆到用户眼前。
+     */
+    private static String resolveVersion(ConfigurableApplicationContext ctx) {
+        String v = ctx.getEnvironment().getProperty("fastagent.version", "");
+        if (v.isBlank() || v.startsWith("@")) {
+            AppLog.warn("版本号未注入（读到 %s），按 dev 处理", v);
+            return "dev";
+        }
+        return v;
     }
 }

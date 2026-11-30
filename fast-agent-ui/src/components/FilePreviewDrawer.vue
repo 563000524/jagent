@@ -162,7 +162,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKey))
 }
 
 .name {
-  font-size: 13.5px;
+  font-size: 14.5px;
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -171,7 +171,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKey))
 
 .sub {
   margin-top: 2px;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-3);
 }
 
@@ -205,7 +205,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKey))
 }
 
 .tip {
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--text-3);
   display: flex;
   align-items: center;
@@ -241,7 +241,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKey))
 
 .empty p {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 /* 滑动效果：只有 transform，别用 width/left —— 那会触发整页重排 */

@@ -95,10 +95,10 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 12px 14px;
-  border-radius: 12px;
-  background: #edf6e6;
-  border: 1px solid #edf6e6;
+  padding: 11px 13px;
+  border-radius: 10px;
+  background: var(--panel);
+  border: 1px solid var(--border);
   cursor: default;
   transition: border-color 0.15s, background 0.15s;
 }
@@ -108,12 +108,13 @@ onUnmounted(() => {
 }
 
 .file-card:hover {
-  border-color: #cfe3bd;
+  border-color: var(--border-strong);
+  background: var(--panel-2);
 }
 
 .file-card.active {
-  background: #e3f1d7;
-  border-color: #a9cf8a;
+  border-color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .info {
@@ -121,18 +122,19 @@ onUnmounted(() => {
 }
 
 .name {
-  font-size: 13.5px;
-  font-weight: 600;
-  color: #2b3328;
+  font-size: 14px;
+  font-weight: 550;
+  color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .size {
-  margin-top: 1px;
-  font-size: 12px;
-  color: #8b9585;
+  margin-top: 2px;
+  font-size: 13px;
+  color: var(--text-3);
+  font-family: var(--el-font-family-mono);
 }
 
 /* 右键菜单：必须用 fixed —— 卡片在气泡里，父级一旦 overflow 裁剪就看不见了 */
@@ -143,13 +145,13 @@ onUnmounted(() => {
   padding: 4px;
   background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 10px;
   box-shadow: var(--shadow);
 }
 
 .menu-item {
   padding: 6px 10px;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--text-2);
   border-radius: 6px;
   cursor: pointer;
@@ -157,7 +159,7 @@ onUnmounted(() => {
 
 .menu-item:hover {
   background: var(--primary-soft);
-  color: var(--primary);
+  color: var(--text);
 }
 
 .menu-item.disabled {

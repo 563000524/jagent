@@ -43,9 +43,13 @@ logging:
   pattern:
     file: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%-5level] %-30.30logger{0} %msg%n"
 
-# 预设模型：随应用发布，界面里只读（可设为默认、选用），不写进用户的 models.json。
-# 用户的 models.json 只放自己新增的「自定义模型」，两者在界面上一起列出。
+# 版本号：唯一来源是 pom 的 <version>，由 Maven 资源过滤（spring-boot-starter-parent
+# 默认用 @ 作分隔符）在构建时替换。窗口标题栏显示的就是这个值，别再另写一份。
 fastagent:
+  version: "@project.version@"
+
+  # 预设模型：随应用发布，界面里只读（可设为默认、选用），不写进用户的 models.json。
+  # 用户的 models.json 只放自己新增的「自定义模型」，两者在界面上一起列出。
   models:
     - id: deepseek-v4-flash
       name: DeepSeek-V4 Flash
