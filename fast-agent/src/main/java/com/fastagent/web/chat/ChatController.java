@@ -6,6 +6,7 @@ import com.fastagent.web.chat.req.StopReq;
 import com.fastagent.util.AuthSupport;
 import com.fastagent.service.biz.chat.ThreadStreamStore;
 import com.fastagent.service.bus.chat.ChatService;
+import com.fastagent.service.bus.chat.ConfirmService;
 import com.fastagent.service.bus.chat.resp.RunHandle;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -50,6 +51,8 @@ public class ChatController {
     private ChatService chatService;
     @Autowired
     private ThreadStreamStore streams;
+    @Autowired
+    private ConfirmService confirmService;
 
     /** 受理一轮对话，立即返回 sessionId / threadId */
     @PostMapping("/run")
@@ -65,6 +68,29 @@ public class ChatController {
                              @RequestParam(defaultValue = "0") long pos,
                              HttpServletRequest req) {
         return streams.stream(AuthSupport.requireUserId(req), threadId, pos);
+    }
+
+    /** 列出该会话仍待用户确认的请求（重启后靠它重建表单） */
+    @PostMapping("/interrupts")
+    public java.util.List<ConfirmService.Pending> interrupts(@RequestParam String groupId,
+                                                             @RequestParam String sessionId,
+                                                             HttpServletRequest req) {
+        String userId = AuthSupport.requireUserId(req);
+        return confirmService.pending(userId, groupId, sessionId);
+    }
+
+    /** 用户决策：按 replyId 恢复被 ASK 挂起的那一轮 */
+    @PostMapping("/confirm")
+    public Map<String, Object> confirm(@RequestBody ConfirmReq body, HttpServletRequest req) {
+        String userId = AuthSupport.requireUserId(req);
+        confirmService.confirm(userId, body.groupId(), body.sessionId(), body.threadId(),
+                body.replyId(), body.decisions(), body.modelId());
+        return Map.of("ok", true, "threadId", body.threadId());
+    }
+
+    public record ConfirmReq(String groupId, String sessionId, String threadId,
+                             String replyId, String modelId,
+                             Map<String, Map<String, Object>> decisions) {
     }
 
     /** 停止某会话正在进行的生成 */

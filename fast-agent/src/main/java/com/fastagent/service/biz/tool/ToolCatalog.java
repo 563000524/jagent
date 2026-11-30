@@ -79,7 +79,7 @@ public final class ToolCatalog {
                         new Item("wait_async_results", "—", "等待后台任务", "等待多个异步任务完成", true))),
 
                 new Group("interact", "人机交互", List.of(
-                        new Item("ask_user", "AskUserQuestion", "询问用户", "当前 agent 未注册，需要用户选择时直接在正文提问", false))),
+                        new Item("ask_user", "AskUserQuestion", "询问用户", "单选/多选/文本表单，调用后挂起本轮等用户作答", true))),
 
                 new Group("agent", "子智能体与协作", List.of(
                         new Item("agent_spawn", "Agent", "派生子智能体", "起一个隔离的子 agent", true),

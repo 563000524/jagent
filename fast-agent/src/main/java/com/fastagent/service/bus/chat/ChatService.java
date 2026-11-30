@@ -126,6 +126,20 @@ public class ChatService {
     }
 
     /**
+     * ASK 确认后的恢复：沿用原 threadId 追加事件，不生成新 thread、不写 flow。
+     *
+     * <p>只有 doFinally 的 finish 是共用的 —— 它负责在恢复这一轮真正结束后补一个
+     * stream_end；首轮挂起留下的旧 stream_end 由 ConfirmService 在恢复前删掉。
+     */
+    public void launchResume(String groupId, String userId, String sessionId, String threadId,
+                             Flux<AgentEvent> events) {
+        String key = key(userId, groupId, sessionId);
+        running.add(key);
+        artifacts.beginRun(userId, groupId, sessionId, threadId);
+        launch(groupId, userId, sessionId, threadId, key, System.currentTimeMillis(), events);
+    }
+
+    /**
      * 后台订阅 AgentScope 事件流：一份维护交付物旁路状态，一份追加到 threadId 文件（主通道）。
      * run 接口不等待这里，前端自己按 pos 订阅文件流。
      */

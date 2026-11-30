@@ -34,6 +34,8 @@ const DEFAULT_GROUP_ID = 'default'
  */
 const groups = ref([]) // [{ id, name, ... , sessions: [...] }]
 const expanded = reactive({}) // groupId -> 是否展开，默认全展开
+/** groupId -> 是否展示超过 5 条的会话；默认折叠，点「查看更多」展开 */
+const showAllSessions = reactive({})
 const sessions = ref([]) // 当前分组的会话（保持既有逻辑：currentSession/modelFor 都读它）
 const currentGroupId = ref(DEFAULT_GROUP_ID)
 const currentId = ref('')
@@ -76,6 +78,11 @@ const models = ref([])
 /** 分组右键菜单：{ groupId, x, y } | null，坐标是视口坐标 */
 const groupMenu = ref(null)
 /** 右侧预览中的文件（来自卡片点击）；null = 收起 */
+// 当前弹出的确认框：{ confirm, threadId, readonly }
+const activeConfirm = ref(null)
+/** 已提交过的 replyId：防止事件重放（如确认恢复时从旧 pos 重读）导致同一表单重复弹出 */
+const handledConfirmIds = new Set()
+
 const previewFile = ref(null)
 
 /**
@@ -470,6 +477,7 @@ async function openSession(sid) {
   // 预览窗口是会话内的东西，换会话就收起来，免得看着上一个会话的文件
   previewFile.value = null
   currentId.value = sid
+  loadPendingConfirms(sid, currentGroupId.value)
   // 队列是按会话存的：切回来时如果有攒着的消息，补一次出队尝试
   pumpQueue(sid)
 }
@@ -656,6 +664,80 @@ function queueReorder({ from, to }) {
  * 界面上就整条消失，直到下一轮结束才突然冒出来。
  * 所以这里只登记「等重载完成」，由 {@link onHistoryReloaded} 回来放行。
  */
+/** 本轮 threadId（从流式状态里取，确认恢复要靠它续写同一个文件） */
+function runThreadIdOf(sid) {
+  return streams[sid]?.threadId || ''
+}
+
+/** 历史气泡上的确认按钮：把 replyId + toolCalls 交给弹框；决定只读还是可作答 */
+function openConfirm({ confirm, threadId }) {
+  if (!confirm) return
+  // toggle：点已打开的那条就收起表单
+  if (activeConfirm.value && activeConfirm.value.confirm?.replyId === confirm.replyId) {
+    closeConfirm()
+    return
+  }
+  // 同一条实时 ASK 已提交过就不再打开（防历史未重载时 answered=false 的旧数据弹出空表单）；
+  // 但历史快照（readonly）允许打开查看当时的答案。
+  if (!confirm.answered && confirm.replyId && handledConfirmIds.has(confirm.replyId)) return
+  const tid = threadId || confirm.threadId || runThreadIdOf(currentId.value)
+  activeConfirm.value = {
+    confirm: { ...confirm, threadId: tid },
+    threadId: tid,
+    readonly: !!confirm.answered,
+    groupId: currentGroupId.value,
+    sessionId: currentId.value,
+    modelId: modelFor(currentId.value)
+  }
+}
+
+/** 用户点右上角 × 主动收起表单：本轮仍挂起，允许从历史气泡的「等待确认」重新打开 */
+function closeConfirm() {
+  const c = activeConfirm.value?.confirm
+  if (c?.replyId) handledConfirmIds.delete(c.replyId)
+  activeConfirm.value = null
+}
+
+/** 用户提交决策后：关弹框，重订阅同一 threadId 续读恢复事件 */
+async function onConfirmDone({ threadId, replyId }) {
+  if (replyId) handledConfirmIds.add(replyId)
+  activeConfirm.value = null
+  if (threadId) {
+    try { await api.resumeStreamReader(currentId.value, threadId) } catch (e) { /* 订阅失败不阻塞 */ }
+  }
+  // 权威历史重载由 ChatPanel 自己的 seq 监听触发，这里不用再做什么
+}
+
+/** 打开会话时拉一次未答确认：重启/切会话后表单要能重新出现 */
+async function loadPendingConfirms(sid, gid) {
+  try {
+    const list = await api.listInterrupts(gid, sid)
+    if (!list?.length) return
+    const first = list[0]
+    const threadId = first.threadId
+    const st = ensureStream(sid)
+    st.threadId = threadId
+    if (!activeConfirm.value) {
+      activeConfirm.value = {
+        confirm: {
+          replyId: first.replyId,
+          threadId,
+          toolCalls: first.toolCalls || [],
+          answered: false,
+          decisions: {}
+        },
+        threadId,
+        readonly: false,
+        groupId: gid,
+        sessionId: sid,
+        modelId: modelFor(sid)
+      }
+    }
+  } catch (e) {
+    // 没有待确认是常态，不打扰用户
+  }
+}
+
 function finishTurn(sid) {
   const st = ensureStream(sid)
   // AGENT_END 与 stream_error 可能对同一轮各报一次结束，只认第一次
@@ -736,8 +818,10 @@ onMounted(async () => {
     // 进门先进默认分组：未指定分组的对话都记在它下面（后端建 default 文件夹）
     currentGroupId.value = DEFAULT_GROUP_ID
     await refreshGroups()
+    // 走 openSession 而不是直接赋值：它内部会拉 pending 表单。
+    // 之前首屏直接赋值绕过了这一步，导致「第一个会话就挂起」时表单不出现，切一次对话才加载。
     if (!sessions.value.length) await newSession()
-    else currentId.value = sessions.value[0].sessionId
+    else await openSession(sessions.value[0].sessionId)
     expanded[currentGroupId.value] = true
     // 队列是内存里的（刷新即空），这里兜一下「刚进界面就出队」的路径
     pumpQueue(currentId.value)
@@ -841,6 +925,23 @@ onMounted(async () => {
       // 收尾 + 重载权威历史 + 放行队列，顺序与原因见 finishTurn
       finishTurn(p.sessionId)
     }),
+    onEvent('agent:REQUIRE_USER_CONFIRM', (p) => {
+      if (!p.sessionId || p.source) return
+      // 已提交过的不再弹（事件重放 / 双订阅时同一 replyId 会来第二次）
+      if (!p.replyId || handledConfirmIds.has(p.replyId)) return
+      const calls = p.toolCalls || []
+      if (!calls.length) return
+      // 实时到的确认一定是可作答的；threadId 事件自带，回退到本轮 run 映射（提交时必须带上）
+      const tid = p.threadId || runThreadIdOf(p.sessionId)
+      activeConfirm.value = {
+        confirm: { replyId: p.replyId, threadId: tid, toolCalls: calls, answered: false, decisions: {} },
+        threadId: tid,
+        readonly: false,
+        groupId: currentGroupId.value,
+        sessionId: p.sessionId,
+        modelId: modelFor(p.sessionId)
+      }
+    }),
     onEvent('agent:CUSTOM', (p) => {
       if (!p.sessionId || p.source) return
       // 自定义事件三种：文件产出（CUSTOM(file)）、流故障（CUSTOM(stream_error)）、
@@ -934,7 +1035,7 @@ onUnmounted(() => {
 
           <div v-if="expanded[g.id]" class="session-list">
             <div
-              v-for="s in g.sessions"
+              v-for="s in (showAllSessions[g.id] ? g.sessions : (g.sessions || []).slice(0, 5))"
               :key="s.sessionId"
               class="session-item"
               :class="{ active: s.sessionId === currentId && g.id === currentGroupId }"
@@ -952,6 +1053,13 @@ onUnmounted(() => {
               >
                 ×
               </el-button>
+            </div>
+            <div
+              v-if="(g.sessions?.length || 0) > 5"
+              class="more-sessions"
+              @click="showAllSessions[g.id] = !showAllSessions[g.id]"
+            >
+              {{ showAllSessions[g.id] ? '收起' : `查看更多(${g.sessions.length - 5})` }}
             </div>
             <div v-if="!g.sessions?.length" class="empty-tip">暂无对话</div>
           </div>
@@ -1026,6 +1134,8 @@ onUnmounted(() => {
             :queue="currentQueue"
             :queue-sent="queueSent"
             :queue-paused="!!paused[currentId]"
+            :active-confirm="activeConfirm && currentId === activeConfirm.sessionId ? activeConfirm : null"
+            :active-reply-id="activeConfirm && currentId === activeConfirm.sessionId ? (activeConfirm.confirm?.replyId || '') : ''"
             @send="send"
             @stop="stop"
             @pick-model="pickModel"
@@ -1039,6 +1149,9 @@ onUnmounted(() => {
             @queue-reorder="queueReorder"
             @queue-resume="resumeQueue"
             @reloaded="onHistoryReloaded"
+            @confirm="openConfirm"
+            @confirm-done="onConfirmDone"
+            @confirm-close="closeConfirm"
           />
         </div>
 
@@ -1269,6 +1382,19 @@ onUnmounted(() => {
   color: var(--text-3);
   font-size: 13px;
   padding: 8px 0 8px 20px;
+}
+
+/* 分组会话超过 5 条时的「查看更多(n) / 收起」：跟会话项同一缩进，弱一点的强调色 */
+.more-sessions {
+  color: var(--accent, #409eff);
+  font-size: 12.5px;
+  padding: 6px 0 6px 20px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.more-sessions:hover {
+  text-decoration: underline;
 }
 
 /* ---------- 主区 ---------- */

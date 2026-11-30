@@ -29,6 +29,17 @@ public final class AgentRunner {
         return agent.streamEvents(List.of(userMsg), context(userId, sessionId, extra));
     }
 
+    /**
+     * 恢复被 ASK 挂起的一轮：不带上一次的用户问题，只带一条含 ConfirmResult 的消息。
+     *
+     * <p>框架从已持久化的 agent state 中找回 pending 工具调用，按 replyId 配对后继续执行。
+     * 会话 id / userId 必须与挂起时一致。
+     */
+    public static Flux<AgentEvent> resume(HarnessAgent agent, String sessionId, Msg resumeMsg,
+                                          String userId, Map<String, Object> extra) {
+        return agent.streamEvents(List.of(resumeMsg), context(userId, sessionId, extra));
+    }
+
     private static RuntimeContext context(String userId, String sessionId,
                                           Map<String, Object> extra) {
         RuntimeContext.Builder ctx = RuntimeContext.builder()

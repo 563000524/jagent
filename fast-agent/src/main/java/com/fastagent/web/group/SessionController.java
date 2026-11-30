@@ -3,6 +3,7 @@ package com.fastagent.web.group;
 import com.fastagent.web.group.req.MessagesReq;
 import com.fastagent.web.group.req.SetModelReq;
 import com.fastagent.web.group.resp.MessagesPage;
+import com.fastagent.web.group.resp.ConfirmView;
 import com.fastagent.web.group.resp.MessageView;
 
 import com.fastagent.util.AuthSupport;
@@ -134,11 +135,14 @@ public class SessionController {
         for (ThreadStreamStore.Item it : items) {
             if ("user".equals(it.role())) {
                 out.add(new MessageView("user", it.text(), "", it.createdAt(),
-                        0, 0, 0, 0L, List.of()));
+                        0, 0, 0, 0L, List.of(), List.of(), it.threadId()));
                 continue;
             }
             out.add(new MessageView("assistant", it.text(), it.reasoning(), it.createdAt(),
-                    it.inputTokens(), it.outputTokens(), it.totalTokens(), it.durationMs(), it.files()));
+                    it.inputTokens(), it.outputTokens(), it.totalTokens(), it.durationMs(),
+                    it.files(), it.confirmations().stream()
+                            .map(c -> new ConfirmView(c.replyId(), c.toolCalls(), c.answered(), c.decisions()))
+                            .toList(), it.threadId()));
         }
         return out;
     }

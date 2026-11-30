@@ -16,10 +16,13 @@ import com.fastagent.service.external.tool.TaskBoardTool;
 import com.fastagent.service.external.tool.ViewImageTool;
 import com.fastagent.service.external.tool.WidgetTool;
 import com.fastagent.service.external.tool.DeferredTool;
+import com.fastagent.service.external.tool.AskUserTool;
 import io.agentscope.core.model.GenerateOptions;
 import io.agentscope.core.model.Model;
 import io.agentscope.core.permission.PermissionContextState;
 import io.agentscope.core.permission.PermissionMode;
+import io.agentscope.core.permission.PermissionRule;
+import io.agentscope.core.permission.PermissionBehavior;
 import io.agentscope.core.state.AgentState;
 import io.agentscope.core.state.AgentStateStore;
 import io.agentscope.core.state.JsonFileAgentStateStore;
@@ -80,6 +83,8 @@ public class AgentService {
     private WidgetTool widgetTool;
     @Autowired
     private DeferredTool deferredTool;
+    @Autowired
+    private AskUserTool askUserTool;
     private final Map<String, HarnessAgent> cache = new ConcurrentHashMap<>();
 
     /**
@@ -115,14 +120,23 @@ public class AgentService {
             中间产物、临时脚本，以及含密钥或隐私的文件不要交付。""";
 
     /**
-     * 授权策略：BYPASS + 无 ask 规则 —— 所有工具直接执行，不再产生中断事件。
+     * 授权策略：BYPASS + 一条 ASK 规则（只拦 ask_user）。
      *
      * <p>为什么用 BYPASS：默认模式下「没有规则命中的工具」一律判成 ASK，所有内置工具都会
-     * 弹确认框。当前不做人机交互中断，所以连 ask 规则一起去掉，任何工具都不再挂起本轮。
-     * 文件工具的越界仍由 {@link LocalFilesystemSpec} 的沙箱拦住，与授权确认无关。
+     * 弹确认框。BYPASS 让未命中的工具直接放行，ask 规则判定优先于模式 —— 于是只有
+     * ask_user 会挂起本轮等人回答，其余工具照常执行。
+     *
+     * <p>危险路径（.ssh/config、.env 等）由框架 built-in checks 强制 ASK，即使 BYPASS
+     * 也拦得住，与这里的规则叠加。
      */
+    public static final String ASK_TOOL = "ask_user";
+
     public static final PermissionContextState PERMISSION_CONTEXT =
-            PermissionContextState.builder().mode(PermissionMode.BYPASS).build();
+            PermissionContextState.builder()
+                    .mode(PermissionMode.BYPASS)
+                    .addAskRule(ASK_TOOL,
+                            new PermissionRule(ASK_TOOL, null, PermissionBehavior.ASK, "fast-agent"))
+                    .build();
 
 
     /**
@@ -289,6 +303,7 @@ public class AgentService {
         toolkit.registerTool(viewImageTool);
         toolkit.registerTool(widgetTool);
         toolkit.registerTool(deferredTool);
+        toolkit.registerTool(askUserTool);
         return toolkit;
     }
 
@@ -324,7 +339,7 @@ public class AgentService {
             state.setPermissionContext(PERMISSION_CONTEXT);
             store.save(userId, sessionId, "agent_state", state);
             agent.clearStateCache(userId, sessionId);
-            AppLog.info("已同步会话的授权策略: user=%s session=%s（全放行）", userId, sessionId);
+            AppLog.info("已同步会话的授权策略: user=%s session=%s（仅 ask_user 需确认）", userId, sessionId);
         } catch (Exception e) {
             AppLog.warn("同步会话授权策略失败（忽略，按旧策略继续）: %s", e.getMessage());
         }

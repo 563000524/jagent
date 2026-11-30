@@ -6,6 +6,7 @@ import FileCard from './FileCard.vue'
 import WidgetBlock from './WidgetBlock.vue'
 import BrandMark from './BrandMark.vue'
 import QueueList from './QueueList.vue'
+import ConfirmDialog from './ConfirmDialog.vue'
 
 const props = defineProps({
   groupId: { type: String, default: '' },
@@ -25,7 +26,11 @@ const props = defineProps({
   /** 队列被「停止」打断后暂停自动出队，等用户点「继续发送」 */
   queuePaused: { type: Boolean, default: false },
   /** 当前模型的账户余额 `{ ok, available, currency, total, granted, toppedUp, message }`，null 表示还没查 */
-  balance: { type: Object, default: null }
+  balance: { type: Object, default: null },
+  /** 当前待确认请求：非空时替换输入框原地显示表单（WorkBuddy 同款） */
+  activeConfirm: { type: Object, default: null },
+  /** 当前打开表单的 replyId：用于确认按钮的 toggle 高亮/文案 */
+  activeReplyId: { type: String, default: '' }
 })
 const emit = defineEmits([
   'send',
@@ -42,7 +47,12 @@ const emit = defineEmits([
   /** 点余额数字：外层重新查一次 */
   'refresh-balance',
   /** 权威历史重载完成（带 sessionId）：外层排队中的下一条要等这一跳 */
-  'reloaded'
+  'reloaded',
+  /** 点历史消息上的「等待确认」按钮：外层打开确认表单 */
+  'confirm',
+  /** 确认表单提交完成 / 关闭 */
+  'confirm-done',
+  'confirm-close'
 ])
 
 const messages = ref([])
@@ -291,7 +301,9 @@ const items = computed(() => {
     tools: st.tools || [],
     // 本轮涉及的文件（来自事件流的 CUSTOM(file)，见 GroupView 的事件订阅）
     files: st.files || [],
-    widgets: st.widgets || []
+    widgets: st.widgets || [],
+    confirmations: [],
+    threadId: st.threadId || ''
   }
 
   if (!st.running && !st.content && !st.reasoning && !live.tools.length) {
@@ -370,6 +382,8 @@ function metaParts(m) {
   if (m.totalTokens > 0) {
     out.push(m.totalTokens.toLocaleString() + ' tokens')
   }
+  // debug：每条消息挂上本轮 threadId（历史来自后端 MessageView，实时来自 stream state）
+  if (m.threadId) out.push('threadId ' + m.threadId)
   return out
 }
 
@@ -648,6 +662,22 @@ onMounted(() => scrollToBottom(true))
 
           <span v-if="m.streaming" class="caret"></span>
 
+          <!-- 历史消息上挂的人机确认：未作答的可点开作答；已作答的可点开看当时的答案快照 -->
+          <div v-if="m.confirmations && m.confirmations.length" class="confirms">
+            <el-button
+              v-for="c in m.confirmations"
+              :key="c.replyId"
+              text
+              size="small"
+              :type="activeReplyId === c.replyId ? 'warning' : (c.answered ? 'info' : 'primary')"
+              @click="emit('confirm', { confirm: c, threadId: m.threadId })"
+            >
+              {{ activeReplyId === c.replyId
+                 ? '收起表单'
+                 : (c.answered ? '查看确认结果' : '等待确认 · 点击作答') }}
+            </el-button>
+          </div>
+
           <!-- 模型生成的卡片：来自事件流里的 CUSTOM(widget) 事件 -->
           <WidgetBlock
             v-for="w in m.widgets || []"
@@ -697,7 +727,20 @@ onMounted(() => scrollToBottom(true))
         @resume="emit('queue-resume')"
       />
 
-      <div class="composer-box">
+      <!-- 人机确认：替换输入框原地显示表单（不弹框），填完提交恢复同一轮 -->
+      <ConfirmDialog
+        v-if="activeConfirm"
+        :confirm="activeConfirm.confirm"
+        :thread-id="activeConfirm.threadId"
+        :readonly="activeConfirm.readonly"
+        :group-id="activeConfirm.groupId || groupId"
+        :session-id="activeConfirm.sessionId || sessionId"
+        :model-id="activeConfirm.modelId || modelId"
+        @close="emit('confirm-close')"
+        @done="(v) => emit('confirm-done', v)"
+      />
+
+      <div v-else class="composer-box">
         <el-input
           ref="box"
           v-model="input"
@@ -1031,6 +1074,14 @@ onMounted(() => scrollToBottom(true))
 }
 
 /* ---------- 文件卡片 ---------- */
+
+.confirms {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 4px 0;
+}
+
 
 .files {
   display: flex;

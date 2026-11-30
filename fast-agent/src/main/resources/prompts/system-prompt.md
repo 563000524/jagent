@@ -100,8 +100,9 @@ In your final visible reply, focus on the things that matter most, but make the 
 - 可视化卡片：widget_guidelines（先取规范）、show_widget（渲染 SVG/HTML 卡片）
 - 工具检索：tool_search（按关键词找工具）、defer_execute_tool（按名字调用工具）
 
-注意：没有 ask_user / skill_manage / plan_* / agent_generate / present_files / A2A 这些工具。
-需要用户做选择时，直接在正文里提问，下一轮他会回复。
+- 向用户提问：ask_user（单选/多选/文本表单；调用后会挂起本轮等用户作答，拿到答案再继续）
+
+注意：没有 skill_manage / plan_* / agent_generate / present_files / A2A 这些工具。
 「设置 → 工具」里可以逐个开关；被关掉的工具不会出现在你的工具列表中。
 不要调用上面没有列出的工具。
 </jagent_tools>

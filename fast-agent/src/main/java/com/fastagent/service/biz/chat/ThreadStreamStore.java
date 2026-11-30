@@ -144,6 +144,72 @@ public class ThreadStreamStore {
                 new CustomEvent(AppConstants.STREAM_END, Map.of()));
     }
 
+    // ---------- 人机确认：thread 文件既是事件流，也是 pending 的唯一事实来源 ----------
+
+    /**
+     * 读一个 thread 文件的全部事件（未补 pos）。确认恢复靠它重建 ToolUseBlock、
+     * 判断某个 replyId 是否已经有结果。
+     */
+    public List<ObjectNode> events(String userId, String groupId, String sessionId, String threadId) {
+        Path path = sessionDir(userId, groupId, sessionId).resolve(threadId);
+        List<ObjectNode> out = new ArrayList<>();
+        if (!Files.isRegularFile(path)) {
+            return out;
+        }
+        try (Stream<String> lines = Files.lines(path, StandardCharsets.UTF_8)) {
+            lines.filter(l -> !l.isBlank()).forEach(l -> {
+                try {
+                    out.add((ObjectNode) mapper.readTree(l));
+                } catch (Exception ignored) {
+                    // 半截行：跳过
+                }
+            });
+        } catch (IOException e) {
+            AppLog.warn("读取事件文件失败（thread=%s）: %s", threadId, e.getMessage());
+        }
+        return out;
+    }
+
+    /** 记一条 confirm_result：用户决策落进同一个 thread 事件流，历史回看能重建表单快照 */
+    public synchronized void confirmResult(String userId, String groupId, String sessionId,
+                                           String threadId, Map<String, Object> value) {
+        append(userId, groupId, sessionId, threadId, new CustomEvent("confirm_result", value));
+    }
+
+    /**
+     * 恢复前删掉文件末尾的 {@code CUSTOM(stream_end)}。
+     *
+     * <p>首轮挂起时 finish() 已经写了结束标记；不删的话新事件会被追加到结束标记之后，
+     * 而 slice() 只认最后一行 —— 虽然追加后最后一行变了能继续推，但前端从旧 pos
+     * 重订阅时会在中途读到那条过期的 stream_end 误判结束。删掉最干净。
+     */
+    public synchronized void reopen(String userId, String groupId, String sessionId, String threadId) {
+        Path path = sessionDir(userId, groupId, sessionId).resolve(threadId);
+        if (!Files.isRegularFile(path) || !ended(path)) {
+            return;
+        }
+        try {
+            List<String> lines = new ArrayList<>(Files.readAllLines(path, StandardCharsets.UTF_8));
+            while (!lines.isEmpty()) {
+                String last = lines.get(lines.size() - 1).trim();
+                if (last.isEmpty()) {
+                    lines.remove(lines.size() - 1);
+                    continue;
+                }
+                ObjectNode n = (ObjectNode) mapper.readTree(last);
+                if ("CUSTOM".equals(n.path("type").asText())
+                        && AppConstants.STREAM_END.equals(n.path("name").asText())) {
+                    lines.remove(lines.size() - 1);
+                }
+                break;
+            }
+            Files.write(path, (String.join("\n", lines) + (lines.isEmpty() ? "" : "\n"))
+                    .getBytes(StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            AppLog.warn("重开事件流失败（thread=%s）: %s", threadId, e.getMessage());
+        }
+    }
+
     /** 文件最后一行是不是结束事件（不存在 / 空文件 都算没结束） */
     private boolean ended(Path path) {
         if (!Files.isRegularFile(path)) {
@@ -184,7 +250,19 @@ public class ThreadStreamStore {
         });
 
         Thread tailer = new Thread(() -> {
-            long cursor = Math.max(0, pos);
+            // pos < 0 = 从文件当前末尾订阅（只推此后的新事件）。
+            // 用于确认恢复：前端不关心本轮已写过的旧事件，更不能重放 REQUIRE_USER_CONFIRM
+            // ——否则用户填完表单会被旧的 ASK 事件再次触发，填两遍。
+            long cursor;
+            if (pos < 0) {
+                try {
+                    cursor = Files.size(path);
+                } catch (Exception e) {
+                    cursor = 0;
+                }
+            } else {
+                cursor = Math.max(0, pos);
+            }
             try {
                 while (!closed.get()) {
                     StreamPage page = slice(path, cursor);
@@ -223,10 +301,15 @@ public class ThreadStreamStore {
      *                   首末两条的落盘时间差 —— 也就是 agent 真正干了多久（含模型调用与工具执行）。
      *                   老的事件文件没有 {@code ts} 字段，此时为 0，界面不显示。
      */
+    /** 一轮里的某次人机确认（历史回看据此重建表单快照） */
+    public record ConfirmView(String replyId, List<ObjectNode> toolCalls,
+                              boolean answered, Map<String, Object> decisions) {
+    }
+
     public record Item(String role, String threadId, String text, String reasoning,
                        List<FileView> files, String createdAt,
                        int inputTokens, int outputTokens, int totalTokens,
-                       long durationMs) {
+                       long durationMs, List<ConfirmView> confirmations) {
     }
 
     /** {@code flow.txt} 的一行：一次「发言」的索引（threadId + 谁说的 + 时间） */
@@ -315,6 +398,11 @@ public class ThreadStreamStore {
         return -1;
     }
 
+    /** 读会话流水（供确认服务扫描所有回答 thread） */
+    public List<FlowItem> flow(String userId, String groupId, String sessionId) {
+        return readFlow(sessionDir(userId, groupId, sessionId));
+    }
+
     /** 读 {@code flow.txt}；被删了 / 空 / 半截行都按能读多少算多少 */
     private List<FlowItem> readFlow(Path dir) {
         Path file = dir.resolve(AppConstants.FLOW_FILE);
@@ -365,6 +453,8 @@ public class ThreadStreamStore {
         // 首末事件的落盘时刻：差就是这一轮实际跑了多久
         long[] span = {0L, 0L};
         Map<String, FileView> files = new java.util.LinkedHashMap<>();
+        // 一轮里可能多次 ASK，按 replyId 建索引；结果事件把对应那条标记 answered
+        Map<String, ConfirmView> confirms = new java.util.LinkedHashMap<>();
         boolean[] any = {false};
         try (Stream<String> lines = Files.lines(thread, StandardCharsets.UTF_8)) {
             lines.forEach((line) -> {
@@ -415,6 +505,34 @@ public class ThreadStreamStore {
                                         v.path("preview").asText("none"),
                                         v.hasNonNull("description") ? v.path("description").asText() : null));
                             }
+                        } else if ("confirm_result".equals(name)) {
+                            String rid = v.path("replyId").asText("");
+                            ConfirmView old = confirms.get(rid);
+                            Map<String, Object> decisions = new java.util.LinkedHashMap<>();
+                            v.path("decisions").fields().forEachRemaining(e ->
+                                    decisions.put(e.getKey(), mapper.convertValue(e.getValue(), Object.class)));
+                            confirms.put(rid, new ConfirmView(rid,
+                                    old == null ? List.of() : old.toolCalls(), true, decisions));
+                        }
+                    }
+                    case "REQUIRE_USER_CONFIRM" -> {
+                        String rid = n.path("replyId").asText("");
+                        List<ObjectNode> calls = new java.util.ArrayList<>();
+                        n.path("toolCalls").forEach(c -> {
+                            if (c.isObject()) {
+                                calls.add((ObjectNode) c.deepCopy());
+                            }
+                        });
+                        ConfirmView old = confirms.get(rid);
+                        confirms.put(rid, new ConfirmView(rid, calls,
+                                old != null && old.answered(),
+                                old == null ? Map.of() : old.decisions()));
+                    }
+                    case "USER_CONFIRM_RESULT" -> {
+                        String rid = n.path("replyId").asText("");
+                        ConfirmView old = confirms.get(rid);
+                        if (old != null) {
+                            confirms.put(rid, new ConfirmView(rid, old.toolCalls(), true, old.decisions()));
                         }
                     }
                     default -> {
@@ -434,16 +552,17 @@ public class ThreadStreamStore {
                 return null; // 提问文件里没有内容（写失败 / 半截），这条流水跳过
             }
             return new Item("user", meta.threadId(), userText[0], "", List.of(),
-                    meta.createdAt(), 0, 0, 0, 0);
+                    meta.createdAt(), 0, 0, 0, 0, List.of());
         }
-        if (content.isEmpty() && reasoning.isEmpty() && files.isEmpty()) {
+        if (content.isEmpty() && reasoning.isEmpty() && files.isEmpty() && confirms.isEmpty()) {
             // 这一轮失败了（只有 stream_error，没有任何输出）：不显示空回答气泡
             return null;
         }
         return new Item("assistant", meta.threadId(), content.toString(), reasoning.toString(),
                 new ArrayList<>(files.values()), meta.createdAt(),
                 tokens[0], tokens[1], tokens[2],
-                span[0] > 0 && span[1] >= span[0] ? span[1] - span[0] : 0);
+                span[0] > 0 && span[1] >= span[0] ? span[1] - span[0] : 0,
+                new ArrayList<>(confirms.values()));
     }
 
     // ---------- 内部 ----------

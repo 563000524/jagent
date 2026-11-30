@@ -151,10 +151,12 @@ const readers = new Map()
  * 从 pos 订阅 /api/chat/stream 的 SSE：后端先把文件里已有的事件追平，再跟随新事件。
  * 仍是异步 XHR 增量读 responseText（EventSource 不支持 POST body 与自定义头）。
  */
-function ensureStreamReader(sessionId, threadId) {
+function ensureStreamReader(sessionId, threadId, fromTail = false) {
   if (readers.has(threadId)) return readers.get(threadId)
   const xhr = new XMLHttpRequest()
-  const pos = streamPos.get(threadId) || 0
+  // fromTail=true（确认恢复）：从文件当前末尾订阅，只推此后的新事件。
+  // 不能从旧 pos 重读——否则会重放 REQUIRE_USER_CONFIRM，让用户把表单填两遍。
+  const pos = fromTail ? -1 : (streamPos.get(threadId) || 0)
   xhr.open('POST',
     `/api/chat/stream?threadId=${encodeURIComponent(threadId)}&pos=${pos}`, true)
   const token = getToken()
@@ -321,6 +323,13 @@ export const api = {
   // 工具开关：写 harness 认的 <数据空间>/<userId>/tools.json（只维护 deny 列表）
   listTools: () => req('POST', '/api/tools'),
   saveTools: (enabled) => req('POST', '/api/tools/save', { enabled }),
+
+  // 人机确认：pending 从 thread 事件流扫出来；决策后沿用原 threadId 恢复
+  listInterrupts: (groupId, sessionId) =>
+    req('POST', `/api/chat/interrupts?groupId=${encodeURIComponent(groupId)}&sessionId=${encodeURIComponent(sessionId)}`),
+  sendConfirm: (body) => req('POST', '/api/chat/confirm', body),
+  /** 确认后从上次的位置重订阅同一个 threadId（恢复事件追加在它后面） */
+  resumeStreamReader: (sessionId, threadId) => ensureStreamReader(sessionId, threadId, true),
 
   // 模型配置：读写 .fastagent/models.json
   // 注意 id 走查询参数 —— 模型 id 里通常带斜杠（deepseek-ai/DeepSeek-V4-Flash），
