@@ -5,13 +5,16 @@ import { api, logFrontend, onEvent } from '../api/bridge'
 import { friendlyError } from '../utils/friendlyError'
 import ChatPanel from '../components/ChatPanel.vue'
 import FilePreviewDrawer from '../components/FilePreviewDrawer.vue'
+import ConfigCenter from '../components/ConfigCenter.vue'
 
 const props = defineProps({
   /** 登录用户 { userId, username }，来自 App.vue 的 /api/auth/me */
   user: { type: Object, default: null },
+  /** App 层的配置页开关：true 时右侧主区渲染配置页 */
+  configOpen: { type: Boolean, default: false }
 })
 
-const emit = defineEmits(['logout', 'config'])
+const emit = defineEmits(['logout', 'config', 'config-close'])
 
 /** 左下角用户块显示的名字；没有用户名就用 id 兜底 */
 const userName = computed(() => props.user?.username || props.user?.userId || '未登录')
@@ -80,6 +83,26 @@ const groupMenu = ref(null)
 /** 右侧预览中的文件（来自卡片点击）；null = 收起 */
 // 当前弹出的确认框：{ confirm, threadId, readonly }
 const activeConfirm = ref(null)
+
+/** 配置页是否有未保存改动（由 ConfigCenter 的子面板上报） */
+const configDirty = ref(false)
+
+/** 左上角「返回对话」：有未保存改动时先确认 */
+async function backFromConfig() {
+  if (configDirty.value) {
+    try {
+      await ElMessageBox.confirm('有未保存的改动，确定返回对话吗？', '关闭配置', {
+        confirmButtonText: '放弃改动',
+        cancelButtonText: '继续编辑',
+        type: 'warning'
+      })
+    } catch {
+      return
+    }
+  }
+  configDirty.value = false
+  emit('config-close')
+}
 /** 已提交过的 replyId：防止事件重放（如确认恢复时从旧 pos 重读）导致同一表单重复弹出 */
 const handledConfirmIds = new Set()
 
@@ -473,6 +496,8 @@ async function createGroup() {
 }
 
 async function openSession(sid) {
+  // 从配置页点会话（含当前会话）→ 切回对话页
+  if (props.configOpen) emit('config-close')
   if (sid === currentId.value) return
   // 预览窗口是会话内的东西，换会话就收起来，免得看着上一个会话的文件
   previewFile.value = null
@@ -484,6 +509,7 @@ async function openSession(sid) {
 
 /** 新建任务：gid 不传时用当前分组；侧栏按钮固定传 default（_workbuddy 语义：不指定分组） */
 async function newSession(gid = currentGroupId.value) {
+  if (props.configOpen) emit('config-close')
   const s = await api.createSession(gid)
   await refreshGroups()
   currentGroupId.value = gid
@@ -539,10 +565,10 @@ function modelFor(sid) {
   return currentModelId.value
 }
 
-function send(text) {
+function send(text, attachments = []) {
   // 手动发送即视为「继续」：把停止留下的暂停标记清掉
   delete paused[currentId.value]
-  return sendTo(currentId.value, text)
+  return sendTo(currentId.value, text, false, attachments)
 }
 
 /**
@@ -553,7 +579,7 @@ function send(text) {
  * @param {boolean} [fromQueue] 是队列自动发出的（要通知 ChatPanel 补一条用户气泡）
  * @returns {Promise<boolean>} 是否真的发出去了（失败时由 pumpQueue 决定怎么收场）
  */
-async function sendTo(sid, text, fromQueue = false) {
+async function sendTo(sid, text, fromQueue = false, attachments = []) {
   if (!sid) {
     notify('请先新建会话')
     return false
@@ -566,7 +592,7 @@ async function sendTo(sid, text, fromQueue = false) {
 
   try {
     // 带上该会话的模型：切换后立即生效，同时后端会把它记到该会话上
-    const realId = await api.sendRun(currentGroupId.value, sid, text, modelFor(sid))
+    const realId = await api.sendRun(currentGroupId.value, sid, text, modelFor(sid), attachments)
     if (realId && realId !== sid) rekey(sid, realId)
     await refreshSessions()
     return true
@@ -603,7 +629,7 @@ function rekey(from, to) {
 
 // ---------- 待发送队列 ----------
 
-function enqueue(text) {
+function enqueue(text, attachments = []) {
   const sid = currentId.value
   if (!sid) {
     notify('请先新建会话')
@@ -614,8 +640,8 @@ function enqueue(text) {
     notify('队列最多 20 条，先处理几条再排')
     return
   }
-  list.push({ id: qid(), text })
-  logFrontend('info', `入队：session=${sid} 长度${text.length} 队列=${list.length}`)
+  list.push({ id: qid(), text, attachments })
+  logFrontend('info', `入队：session=${sid} 长度${text.length} 附件${attachments.length} 队列=${list.length}`)
 }
 
 /** 插队：挪到队首，下一条就发它 */
@@ -775,7 +801,7 @@ async function pumpQueue(sid) {
   const next = list.shift()
   if (!list.length) delete queue[sid]
   logFrontend('info', `出队发送：session=${sid} 剩余=${list.length}`)
-  const ok = await sendTo(sid, next.text, true)
+  const ok = await sendTo(sid, next.text, true, next.attachments || [])
   if (!ok) {
     const cur = queue[sid] || (queue[sid] = [])
     cur.unshift(next)
@@ -1085,7 +1111,10 @@ onUnmounted(() => {
 
     <main class="main">
       <header class="topbar">
-        <div class="topbar-title">{{ currentSession?.title || '新任务' }}</div>
+        <div class="topbar-title">
+          <el-button v-if="configOpen" text size="small" class="back-btn" @click="backFromConfig">← 返回对话</el-button>
+          <span>{{ configOpen ? '' : (currentSession?.title || '新任务') }}</span>
+        </div>
 
         <div class="topbar-meta">
           <span class="group-chip" :title="currentGroup?.projectDir || ''">
@@ -1095,7 +1124,10 @@ onUnmounted(() => {
       </header>
 
       <div class="body-row">
-        <div class="chat-col">
+        <!-- 配置页直接渲染在右侧主区（不再弹窗）；左侧分组树保留 -->
+        <ConfigCenter v-if="configOpen" @dirty-change="configDirty = $event" />
+
+        <div v-else class="chat-col">
           <el-alert
             v-if="currentStream?.running"
             type="info"
@@ -1155,7 +1187,7 @@ onUnmounted(() => {
           />
         </div>
 
-        <FilePreviewDrawer :file="previewFile" @close="previewFile = null" @notify="notify" />
+        <FilePreviewDrawer v-if="!configOpen" :file="previewFile" @close="previewFile = null" @notify="notify" />
       </div>
     </main>
 
@@ -1419,6 +1451,9 @@ onUnmounted(() => {
 }
 
 .topbar-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-size: 14.5px;
   font-weight: 550;
   color: var(--text);

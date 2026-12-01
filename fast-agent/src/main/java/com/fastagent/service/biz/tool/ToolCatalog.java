@@ -28,6 +28,13 @@ public final class ToolCatalog {
     public record Group(String key, String label, List<Item> tools) {
     }
 
+    /**
+     * 默认禁用：harness 无条件注册、但我们不想开放的工具。
+     * web_search 硬编码读 TAVILY_API_KEY 且国内直连不通，留着只会让模型误用；
+     * 它是平台工具，没有 disable 开关，只能进 deny 物理移除。
+     */
+    public static final List<String> DEFAULT_DENY = List.of("web_search");
+
     /** 全部已实现工具的名字（含「有对应实现但改了名」的），保存时据此算出 deny */
     public static List<String> implementedNames() {
         return groups().stream()
@@ -59,15 +66,16 @@ public final class ToolCatalog {
 
                 new Group("exec", "命令执行", List.of(
                         new Item("execute", "Bash", "命令执行", "用 Git Bash 语法执行命令（实测工具名是 execute）", true),
-                        new Item("powershell", "PowerShell", "PowerShell 命令", "用 Windows PowerShell 执行命令", true))),
+                        new Item("powershell", "PowerShell", "PowerShell 命令", "用 Windows PowerShell 执行命令", true),
+                        new Item("tool_search", "ToolSearch", "工具检索", "按关键词搜可用工具名与说明", true),
+                        new Item("defer_execute_tool", "DeferExecuteTool", "执行延迟工具", "按工具名+参数调用已注册工具", true))),
 
                 new Group("vision", "图像", List.of(
                         new Item("view_image", "ViewImage", "查看图片",
                                 "把本地图片作为多模态内容送入上下文（需模型开启 supportsImages）", true))),
 
                 new Group("web", "联网", List.of(
-                        new Item("web_fetch", "WebFetch", "抓取网页", "取 URL 正文", true),
-                        new Item("web_search", "WebSearch", "联网搜索", "搜索引擎查询", true))),
+                        new Item("web_fetch", "WebFetch", "抓取网页", "取 URL 正文（无需 key）", true))),
 
                 new Group("task", "任务板", List.of(
                         new Item("todo_create", "TaskCreate", "新建任务", "登记一条待办", true),
@@ -84,18 +92,15 @@ public final class ToolCatalog {
                 new Group("agent", "子智能体与协作", List.of(
                         new Item("agent_spawn", "Agent", "派生子智能体", "起一个隔离的子 agent", true),
                         new Item("agent_send", "SendMessage", "给子智能体发消息", "继续一个子 agent 的会话", true),
-                        new Item("agent_list", "—", "子智能体列表", "列出活跃的子 agent", true),
-                        new Item("agent_generate", "—", "生成子智能体定义", "当前 agent 未注册", false))),
+                        new Item("agent_list", "—", "子智能体列表", "列出活跃的子 agent", true))),
+
+                new Group("python", "Python", List.of(
+                        new Item("python_run", "—", "执行 Python", "用内置隔离 Python 执行代码/脚本（需先在设置里初始化）", true))),
 
                 new Group("skill", "技能", List.of(
                         new Item("load_skill_through_path", "Skill", "加载技能", "读取技能文档与资源", true),
-                        new Item("skill_manage", "—", "管理技能", "当前 agent 未注册", false),
-                        new Item("propose_skill", "—", "提议技能", "当前 agent 未注册", false))),
-
-                new Group("plan", "计划模式", List.of(
-                        new Item("plan_enter", "—", "进入计划模式", "当前 agent 未注册", false),
-                        new Item("plan_write", "—", "写计划", "当前 agent 未注册", false),
-                        new Item("plan_exit", "—", "退出计划模式", "当前 agent 未注册", false))),
+                        new Item("skill_manage", "—", "管理技能", "创建/修改/删除 skill 与附属文件", true),
+                        new Item("propose_skill", "—", "提议技能", "起草新 skill 到 _drafts/ 待审核", true))),
 
                 new Group("memory", "记忆与会话检索", List.of(
                         new Item("memory_save", "—", "保存记忆", "写入长期记忆", true),
@@ -110,15 +115,8 @@ public final class ToolCatalog {
                                 "content（给内容）或 path（给路径）二选一，合并了 WorkBuddy 的 deliver_file 与 present_files", true),
                         new Item("deliver_artifact", "—", "交付产物", "交付工作空间里已有的文件", true))),
 
-                new Group("todo", "暂未实现（WorkBuddy 有、本应用无对应能力）", List.of(
-                        new Item("a2a_get_agent_card", "A2AGetAgentCard", "A2A 能力卡", "外部智能体互访", false),
-                        new Item("a2a_send_message", "A2ASendMessage", "A2A 发消息", "调用外部智能体", false),
-                        new Item("a2a_get_task", "A2AGetTask", "A2A 查询任务", "查询外部任务", false),
-                        new Item("a2a_cancel_task", "A2ACancelTask", "A2A 取消任务", "取消外部任务", false),
-                        new Item("tool_search", "ToolSearch", "工具检索", "按关键词搜可用工具名与说明", true),
-                        new Item("defer_execute_tool", "DeferExecuteTool", "执行延迟工具", "按工具名+参数调用已注册工具", true),
+                new Group("widget", "卡片渲染", List.of(
                         new Item("show_widget", "show_widget", "渲染卡片", "在回答里渲染模型生成的 SVG/HTML 卡片", true),
-                        new Item("widget_guidelines", "widget_guidelines", "卡片设计规范", "取卡片渲染规范（先取再画）", true),
-                        new Item("automation_update", "automation_update", "定时任务", "创建/管理定时自动化", false))));
+                        new Item("widget_guidelines", "widget_guidelines", "卡片设计规范", "取卡片渲染规范（先取再画）", true))));
     }
 }

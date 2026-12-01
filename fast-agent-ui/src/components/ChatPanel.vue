@@ -58,6 +58,14 @@ const emit = defineEmits([
 const messages = ref([])
 const pending = ref([])
 const input = ref('')
+
+/**
+ * 各会话的附件草稿：`sessionId -> [{name, path, size, type, uploading}]`。
+ * 与文字草稿一样按会话隔离（ChatPanel 常驻，切会话不销毁）。
+ */
+const attachments = ref([])
+const attachmentsBySession = {}
+const uploading = ref(false)
 /**
  * 各会话的输入草稿：`sessionId -> 文字`。
  *
@@ -505,8 +513,12 @@ watch(
   () => props.sessionId,
   (sid, prevSid) => {
     // 草稿按会话存：先把当前会话打了一半的收起来，再还原目标会话的
-    if (prevSid) drafts[prevSid] = input.value
+    if (prevSid) {
+      drafts[prevSid] = input.value
+      attachmentsBySession[prevSid] = attachments.value.slice()
+    }
     input.value = drafts[sid] || ''
+    attachments.value = (attachmentsBySession[sid] || []).slice()
     pending.value = []
     // 换会话：跟随状态归位，新会话从底部开始看
     stickBottom.value = true
@@ -558,17 +570,73 @@ watch(
  * 输入框上方那一条条，可以攒好几条、插队、改文字、取消；这一轮结束由外层依次发出。
  * 停在等人机交互答复时同理：那一轮没结束，也先排队。
  */
+/** 从剪贴板 / 拖拽里挑出文件并上传；粘贴图片时阻止默认（否则会插成 <img> 文本） */
+async function addFiles(files) {
+  const list = Array.from(files || []).filter((f) => f && f.size)
+  if (!list.length) return
+  uploading.value = true
+  try {
+    for (const f of list) {
+      const placeholder = { name: f.name || 'pasted-image', size: f.size, type: f.type, uploading: true }
+      attachments.value.push(placeholder)
+      try {
+        const saved = await api.uploadAttachment(f, props.sessionId)
+        Object.assign(placeholder, saved, { uploading: false })
+      } catch (e) {
+        const i = attachments.value.indexOf(placeholder)
+        if (i >= 0) attachments.value.splice(i, 1)
+        emit('notify', '附件上传失败：' + (e?.message || e), 'error')
+      }
+    }
+    attachmentsBySession[props.sessionId] = attachments.value.slice()
+  } finally {
+    uploading.value = false
+  }
+}
+
+function onPaste(e) {
+  const files = e.clipboardData?.files
+  if (files && files.length) {
+    e.preventDefault()
+    addFiles(files)
+  }
+}
+
+function onDrop(e) {
+  const files = e.dataTransfer?.files
+  if (files && files.length) {
+    e.preventDefault()
+    addFiles(files)
+  }
+}
+
+function onDragOver(e) {
+  if (e.dataTransfer?.types?.includes('Files')) e.preventDefault()
+}
+
+function removeAttachment(i) {
+  attachments.value.splice(i, 1)
+  attachmentsBySession[props.sessionId] = attachments.value.slice()
+}
+
 function submit() {
   const text = input.value.trim()
-  if (!text) return
+  const files = attachments.value.filter((a) => !a.uploading && a.path)
+  if (!text && !files.length) return
   input.value = ''
   drafts[props.sessionId] = ''
+  attachments.value = []
+  attachmentsBySession[props.sessionId] = []
+  // 气泡里显示附件名（模型侧收到的是路径清单，由 ChatService 注入）
+  const bubble = files.length
+    ? text + (text ? '\n\n' : '') + files.map((a) => '📎 ' + a.name).join('\n')
+    : text
   if (running.value || props.queue.length) {
-    emit('enqueue', text)
+    emit('enqueue', text, files)
     return
   }
-  pending.value.push({ role: 'user', content: text, timestamp: new Date().toISOString() })
-  emit('send', text)
+  pending.value.push({ role: 'user', content: bubble, timestamp: new Date().toISOString() })
+  emit('send', text, files)
   // 自己发的消息：无条件回到底部并恢复跟随
   nextTick(() => scrollToBottom(true))
 }
@@ -740,7 +808,15 @@ onMounted(() => scrollToBottom(true))
         @done="(v) => emit('confirm-done', v)"
       />
 
-      <div v-else class="composer-box">
+      <div v-else class="composer-box" @paste="onPaste" @drop="onDrop" @dragover="onDragOver">
+        <div v-if="attachments.length" class="attach-list">
+          <div v-for="(a, i) in attachments" :key="a.path || a.name + i" class="attach-chip">
+            <span class="attach-icon">{{ (a.type || '').startsWith('image/') ? '🖼' : '📎' }}</span>
+            <span class="attach-name">{{ a.name }}</span>
+            <span v-if="a.uploading" class="attach-loading">上传中…</span>
+            <span v-else class="attach-remove" title="移除附件" @click="removeAttachment(i)">×</span>
+          </div>
+        </div>
         <el-input
           ref="box"
           v-model="input"
@@ -796,7 +872,7 @@ onMounted(() => scrollToBottom(true))
               </el-button>
               <el-button
                 type="primary"
-                :disabled="!input.trim()"
+                :disabled="!input.trim() && !attachments.length"
                 :title="running ? '生成中提交会排进上方的队列，这一轮结束后自动发出' : ''"
                 @click="submit"
               >
@@ -1151,6 +1227,19 @@ onMounted(() => scrollToBottom(true))
   padding: 10px 12px 8px;
   transition: border-color 0.15s, box-shadow 0.15s;
 }
+
+/* 附件 chips（Ctrl+V / 拖拽进来的文件） */
+.attach-list { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.attach-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  max-width: 240px; padding: 4px 7px;
+  background: var(--bg-2, #f3f4f6); border: 1px solid var(--border, #e5e7eb);
+  border-radius: 7px; font-size: 12px;
+}
+.attach-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attach-loading { color: var(--text-3); font-size: 11px; }
+.attach-remove { cursor: pointer; color: var(--text-3); font-size: 15px; line-height: 1; padding: 0 2px; }
+.attach-remove:hover { color: var(--danger, #f56c6c); }
 
 /* 聚焦时不换色、只加深边框 + 一圈极淡的暖色光晕 */
 .composer-box:focus-within {

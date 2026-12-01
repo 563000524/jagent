@@ -17,6 +17,9 @@ import com.fastagent.service.external.tool.ViewImageTool;
 import com.fastagent.service.external.tool.WidgetTool;
 import com.fastagent.service.external.tool.DeferredTool;
 import com.fastagent.service.external.tool.AskUserTool;
+import com.fastagent.service.external.tool.PythonTool;
+import io.agentscope.harness.agent.skill.curator.SkillCuratorConfig;
+import io.agentscope.harness.agent.tool.SkillManageConfig;
 import io.agentscope.core.model.GenerateOptions;
 import io.agentscope.core.model.Model;
 import io.agentscope.core.permission.PermissionContextState;
@@ -85,6 +88,8 @@ public class AgentService {
     private DeferredTool deferredTool;
     @Autowired
     private AskUserTool askUserTool;
+    @Autowired
+    private PythonTool pythonTool;
     private final Map<String, HarnessAgent> cache = new ConcurrentHashMap<>();
 
     /**
@@ -193,7 +198,24 @@ public class AgentService {
         }
     }
 
+    /**
+     * 枚举该用户实际注册的全部工具（忽略 tools.json 的 deny，用于配置页列出可开关项）。
+     * 临时构建一个 agent、读完即关，不进缓存。
+     */
+    public java.util.Set<String> allToolNames(String userId) {
+        HarnessAgent a = build(userId, "default", null, true);
+        try {
+            return a.getToolkit().getToolNames();
+        } finally {
+            a.close();
+        }
+    }
+
     private HarnessAgent build(String userId, String groupId, String modelId) {
+        return build(userId, groupId, modelId, false);
+    }
+
+    private HarnessAgent build(String userId, String groupId, String modelId, boolean ignoreToolsConfig) {
         AppConfig cfg = configService.get(userId);
         ModelEntry model = modelsService.byId(userId, modelId);
         if (model == null || !model.usable()) {
@@ -254,6 +276,17 @@ public class AgentService {
                 // ensurePermissionContext() 把落盘的旧规则迁移过来。
                 .permissionContext(PERMISSION_CONTEXT)
                 .workspace(ws)
+                // Skill 自学习闭环（AgentScope 2.0.4 支持）：
+                // ① agent 可自己起草 skill（propose_skill → skills/_drafts/）并编辑已有 skill；
+                //    autoPromote=false：草稿要人工晋升，避免模型把临时做法沉淀成"规范"。
+                // ② 后台周期整理：30 天不用标 stale、90 天归档到 skills/.archive/（默认一周跑一次）。
+                // archive 由框架做；用户手动禁用也走同一目录（见 SkillService）。
+                .enableSkillManageTool(SkillManageConfig.defaults())
+                .enableSkillCurator(SkillCuratorConfig.builder()
+                        .intervalHours(24 * 7)
+                        .staleAfterDays(30)
+                        .archiveAfterDays(90)
+                        .build())
                 // 交付能力：挂上之后 harness 会注册 deliver_artifact 工具，
                 // 模型产出成品时调用它，文件被交到 ArtifactService 落盘并出现在下载卡片上。
                 // 桌面壳的 WebView 没有下载能力，这是用户唯一能拿到文件的通道。
@@ -281,6 +314,10 @@ public class AgentService {
                 .transcriptTenant(AppConstants.TRANSCRIPT_TENANT)
                 // 文件工具沙箱（原因见上）：放行「项目根 + 工作空间根 + 全机」
                 .filesystem(filesystem);
+        // 配置页枚举工具时跳过 tools.json 的 deny，拿到全量工具名
+        if (ignoreToolsConfig) {
+            builder.disableToolsConfig();
+        }
         AppLog.info("文件工具范围: mode=ROOTED project=%s（可写） 数据空间=%s（并放行 home 与各盘符）",
                 projectRoot, ws);
         // 技能（.agentscope/skills/ + <userId>/skills/）、工具白名单/MCP（.agentscope/tools.json）、
@@ -304,6 +341,7 @@ public class AgentService {
         toolkit.registerTool(widgetTool);
         toolkit.registerTool(deferredTool);
         toolkit.registerTool(askUserTool);
+        toolkit.registerTool(pythonTool);
         return toolkit;
     }
 

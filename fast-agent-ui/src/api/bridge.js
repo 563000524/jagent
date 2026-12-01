@@ -37,6 +37,22 @@ function broadcastUnauthorized() {
 
 // ---------- 请求 ----------
 
+/** multipart 上传：不设 Content-Type，让浏览器自动带 boundary；令牌仍要带 */
+async function reqForm(method, path, form) {
+  const headers = {}
+  const token = getToken()
+  if (token) headers['Authorization'] = 'Bearer ' + token
+  const res = await fetch(path, { method, headers, body: form })
+  const text = await res.text()
+  if (res.status === 401) {
+    setToken('')
+    broadcastUnauthorized()
+    throw new Error(extractMessage(text, '登录已过期，请重新登录'))
+  }
+  if (!res.ok) throw new Error(extractMessage(text, `HTTP ${res.status}`))
+  return text ? JSON.parse(text) : null
+}
+
 async function req(method, path, body) {
   const headers = {}
   const token = getToken()
@@ -232,12 +248,13 @@ function ensureStreamReader(sessionId, threadId, fromTail = false) {
  * @param {string} [modelId] 本轮使用的模型；不传则后端按「会话上次用的 → 默认模型」解析
  * @returns {Promise<string>} sessionId（新建会话时以后端返回的为准）
  */
-async function sendRun(groupId, sessionId, text, modelId) {
+async function sendRun(groupId, sessionId, text, modelId, attachments = []) {
   const handle = await req('POST', '/api/chat/run', {
     sessionId: sessionId || '',
     text,
     groupId,
-    modelId: modelId || ''
+    modelId: modelId || '',
+    attachments
   })
   const realId = handle?.sessionId || sessionId
   const threadId = handle?.threadId
@@ -322,7 +339,24 @@ export const api = {
 
   // 工具开关：写 harness 认的 <数据空间>/<userId>/tools.json（只维护 deny 列表）
   listTools: () => req('POST', '/api/tools'),
-  saveTools: (enabled) => req('POST', '/api/tools/save', { enabled }),
+  saveTools: (enabled, allNames) => req('POST', '/api/tools/save', { enabled, allNames }),
+
+  // 附件上传：输入框 Ctrl+V / 拖拽的文件 → 存到用户数据根，返回绝对路径
+  uploadAttachment: (file, sessionId) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    fd.append('sessionId', sessionId || '')
+    return reqForm('POST', '/api/files/upload', fd)
+  },
+
+  // Skill 管理：列出、开关（目录改名）、查看详情
+  listSkills: () => req('POST', '/api/skills/list'),
+  toggleSkill: (id, enabled) => req('POST', '/api/skills/toggle', { id, enabled }),
+
+  // 内置 Python 环境：初始化/启用后 python_run 工具可用（全路径执行，不注入 PATH）
+  pythonStatus: () => req('POST', '/api/python/status'),
+  pythonInit: () => req('POST', '/api/python/init'),
+  pythonEnable: (enabled) => req('POST', '/api/python/enable', { enabled }),
 
   // 人机确认：pending 从 thread 事件流扫出来；决策后沿用原 threadId 恢复
   listInterrupts: (groupId, sessionId) =>

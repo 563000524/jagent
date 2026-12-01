@@ -17,7 +17,9 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -55,6 +57,51 @@ public class FileController {
             "webp", MediaType.parseMediaType("image/webp"),
             "svg", MediaType.parseMediaType("image/svg+xml"),
             "ico", MediaType.parseMediaType("image/x-icon"));
+
+    /**
+     * 上传附件（输入框 Ctrl+V / 拖拽的文件）：落到该用户数据根下，按会话分目录。
+     *
+     * <p>放在 {@code ~/.jagent/<u>/uploads/<sessionId>/}，让 agent 的 read_file/python_run
+     * 能直接读绝对路径；不写进用户项目目录，避免污染工程。同名文件加序号防覆盖。
+     */
+    @PostMapping("/upload")
+    public Map<String, Object> upload(
+            @RequestParam("file") MultipartFile file,
+            @RequestParam(value = "sessionId", required = false, defaultValue = "") String sessionId,
+            HttpServletRequest req) {
+        String userId = AuthSupport.requireUserId(req);
+        if (file == null || file.isEmpty()) {
+            throw new ApiException(400, "文件为空");
+        }
+        String raw = file.getOriginalFilename() == null ? "attachment" : file.getOriginalFilename();
+        String name = Path.of(raw.replace('\\', '/')).getFileName().toString()
+                .replaceAll("[<>:\"|?*\\x00-\\x1f]", "_");
+        if (name.isBlank()) name = "attachment";
+        String sid = sessionId == null || sessionId.isBlank()
+                ? "default" : sessionId.replaceAll("[^A-Za-z0-9_-]", "_");
+        Path dir = com.fastagent.util.UserPaths.of(userId).root().resolve("uploads").resolve(sid);
+        try {
+            Files.createDirectories(dir);
+            Path dest = dir.resolve(name);
+            int n = 1;
+            while (Files.exists(dest)) {
+                int dot = name.lastIndexOf('.');
+                String stem = dot > 0 ? name.substring(0, dot) : name;
+                String ext = dot > 0 ? name.substring(dot) : "";
+                dest = dir.resolve(stem + "_" + (n++) + ext);
+            }
+            file.transferTo(dest);
+            AppLog.info("上传附件: user=%s session=%s file=%s size=%d", userId, sid, dest, file.getSize());
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("path", dest.toString());
+            out.put("name", dest.getFileName().toString());
+            out.put("size", file.getSize());
+            out.put("contentType", file.getContentType() == null ? "" : file.getContentType());
+            return out;
+        } catch (IOException e) {
+            throw new ApiException(500, "保存附件失败：" + e.getMessage());
+        }
+    }
 
     /** 内联输出（右侧预览用）：图片直接显示，文本取回内容渲染 */
     @PostMapping("/raw")

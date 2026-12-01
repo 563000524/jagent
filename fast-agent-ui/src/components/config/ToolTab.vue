@@ -8,8 +8,6 @@ const emit = defineEmits(['dirty'])
 const loading = ref(true)
 const busy = ref(false)
 const groups = ref([])
-/** 默认展开的分组 */
-const openGroups = ref(['file', 'exec', 'task', 'deliver'])
 /** name -> 是否启用 */
 const on = reactive({})
 
@@ -41,7 +39,9 @@ function enabledCount() {
   )
 }
 
-async function save() {
+/** 开关变动即保存（后端会立即重建 agent，无需等会话切换） */
+async function onToggle() {
+  emit('dirty', true)
   busy.value = true
   try {
     const enabled = []
@@ -50,11 +50,11 @@ async function save() {
         if (t.implemented && on[t.name]) enabled.push(t.name)
       }
     }
-    await api.saveTools(enabled)
+    const allNames = groups.value.flatMap((g) => g.tools.map((t) => t.name))
+    await api.saveTools(enabled, allNames)
     emit('dirty', false)
-    ElMessage.success('已保存，新会话生效')
   } catch (e) {
-    ElMessage.error(String(e?.message || e))
+    ElMessage.error('保存失败：' + (e?.message || e))
   } finally {
     busy.value = false
   }
@@ -72,40 +72,29 @@ onMounted(load)
         保存后对<b>新会话</b>生效（已打开的会话切一下分组再切回来即可重建）。
       </div>
 
-      <el-collapse v-model="openGroups">
-        <el-collapse-item v-for="g in groups" :key="g.key" :name="g.key">
-          <template #title>
-            <span class="group-title">{{ g.label }}</span>
-            <span class="group-count">
-              {{ g.tools.filter((t) => t.implemented && on[t.name]).length }} /
-              {{ g.tools.filter((t) => t.implemented).length }}
-            </span>
-          </template>
-
-          <div class="rows">
-            <div v-for="t in g.tools" :key="t.name" class="row" :class="{ off: !t.implemented }">
+      <div v-for="g in groups" :key="g.key" class="group">
+        <div class="group-head">
+          <span class="group-title">{{ g.label }}</span>
+          <span class="group-count">
+            {{ g.tools.filter((t) => t.implemented && on[t.name]).length }} /
+            {{ g.tools.filter((t) => t.implemented).length }}
+          </span>
+        </div>
+        <div class="cards">
+          <div v-for="t in g.tools" :key="t.name" class="card" :class="{ off: !t.implemented }">
+            <div class="card-top">
+              <span class="wb">{{ t.name }}</span>
               <el-switch
                 v-model="on[t.name]"
                 :disabled="!t.implemented"
                 size="small"
-                @change="emit('dirty', true)"
+                @change="onToggle"
               />
-              <div class="meta">
-                <div class="line1">
-                  <span class="wb">{{ t.wbName }}</span>
-                  <span class="cn">{{ t.label }}</span>
-                  <code class="tool-name">{{ t.name }}</code>
-                  <el-tag v-if="!t.implemented" size="small" type="info">未实现</el-tag>
-                </div>
-                <div class="desc">{{ t.desc }}</div>
-              </div>
             </div>
+            <div class="cn">{{ t.label }}</div>
+            <div class="desc">{{ t.desc }}</div>
           </div>
-        </el-collapse-item>
-      </el-collapse>
-
-      <div class="foot">
-        <el-button type="primary" :loading="busy" @click="save">保存</el-button>
+        </div>
       </div>
     </template>
   </div>
@@ -125,77 +114,35 @@ onMounted(load)
   color: var(--text-3);
 }
 
-.group-title {
-  font-weight: 600;
-}
-
-.group-count {
-  margin-left: 8px;
-  font-size: 12px;
-  color: var(--text-3);
-}
-
-.rows {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.row {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 7px 4px;
-  border-radius: 6px;
-}
-
-.row:hover {
-  background: var(--bg-2, rgba(0, 0, 0, 0.03));
-}
-
-.row.off {
-  opacity: 0.55;
-}
-
-.meta {
-  flex: 1;
-  min-width: 0;
-}
-
-.line1 {
+.group { margin-bottom: 20px; }
+.group-head {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
+  margin-bottom: 10px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border, #e5e7eb);
 }
+.group-title { font-weight: 600; font-size: 13.5px; }
+.group-count { font-size: 12px; color: var(--text-3); }
 
-.wb {
-  font-family: ui-monospace, Consolas, monospace;
-  font-size: 13px;
-  font-weight: 600;
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 8px;
 }
-
-.cn {
-  font-size: 12.5px;
-  color: var(--text-2);
+.card {
+  position: relative;
+  border: 1px solid var(--border, #e5e7eb);
+  border-radius: 8px;
+  padding: 9px 10px;
+  background: var(--panel, #fff);
+  transition: border-color 0.15s, box-shadow 0.15s;
 }
-
-.tool-name {
-  font-size: 11.5px;
-  color: var(--text-3);
-  background: var(--bg-2, rgba(0, 0, 0, 0.04));
-  padding: 1px 5px;
-  border-radius: 4px;
-}
-
-.desc {
-  font-size: 12px;
-  color: var(--text-3);
-  margin-top: 2px;
-}
-
-.foot {
-  display: flex;
-  justify-content: flex-end;
-}
+.card:hover { border-color: var(--accent, #409eff); box-shadow: 0 2px 8px rgba(0,0,0,0.05); }
+.card.off { opacity: 0.55; }
+.card-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 3px; }
+.wb { font-family: ui-monospace, Consolas, monospace; font-size: 12px; font-weight: 600; }
+.cn { font-size: 11.5px; color: var(--text-2); margin-bottom: 4px; }
+.desc { font-size: 11.5px; color: var(--text-3); line-height: 1.45; min-height: 32px; }
 </style>

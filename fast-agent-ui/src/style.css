@@ -150,23 +150,3 @@ button,
   border-radius: 7px;
 }
 
-/* 配置弹框：整框高度写死，切标签 / 增删模型都不许跳。
-   EP 的 dialog 是 teleport 到 body 的，body 高度靠内容撑；只给 .el-dialog__body 定高
-   没用 —— header 与内容的内外边距仍会让整体高度浮动，所以这里把 .el-dialog 变成
-   flex 纵向容器、body 吃满剩余高度，超出的内容在 body 内滚动。 */
-.config-dialog {
-  height: 72vh;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.config-dialog .el-dialog__header {
-  flex: none;
-}
-
-.config-dialog .el-dialog__body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-}

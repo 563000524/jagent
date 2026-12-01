@@ -3,7 +3,6 @@ import { onMounted, onUnmounted, ref } from 'vue'
 import { api, isLoggedIn, setToken, logFrontend } from './api/bridge'
 import LoginView from './views/LoginView.vue'
 import GroupView from "./views/GroupView.vue"
-import ConfigCenter from './components/ConfigCenter.vue'
 
 /** 当前登录用户；null 表示未登录 */
 const user = ref(null)
@@ -84,9 +83,14 @@ onUnmounted(() => {
          必须是 v-else —— 没有 v-if 时会跟着 LoginView 一起挂载，
          那时还没令牌，onMounted 里的模型/分组请求全被 401 打回，
          登录成功后组件不会重建，界面就一直是「没模型、分组下拉显示 default」。 -->
-    <GroupView v-else :user="user" @logout="logout" @config="showConfig = true" />
-
-    <ConfigCenter v-if="showConfig" @close="showConfig = false" />
+    <GroupView
+      v-else
+      :user="user"
+      :config-open="showConfig"
+      @logout="logout"
+      @config="showConfig = true"
+      @config-close="showConfig = false"
+    />
   </div>
 </template>
 

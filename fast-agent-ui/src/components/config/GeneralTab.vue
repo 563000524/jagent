@@ -8,6 +8,7 @@ const emit = defineEmits(['dirty'])
 const loading = ref(true)
 const busy = ref(false)
 const dataDir = ref('')
+let saveTimer = 0
 
 const form = reactive({
   systemPrompt: '',
@@ -32,14 +33,21 @@ async function load() {
   }
 }
 
+/** 配置变更：防抖自动保存；文本框失焦时调 flushSave 立即落盘 */
+function scheduleSave() {
+  emit('dirty', true)
+  clearTimeout(saveTimer)
+  saveTimer = setTimeout(save, 500)
+}
+
 async function save() {
+  clearTimeout(saveTimer)
   busy.value = true
   try {
     await api.saveConfig({ ...form })
     emit('dirty', false)
-    ElMessage.success('已保存')
   } catch (e) {
-    ElMessage.error(String(e?.message || e))
+    ElMessage.error('保存失败：' + (e?.message || e))
   } finally {
     busy.value = false
   }
@@ -67,7 +75,8 @@ onMounted(load)
             :rows="6"
             resize="vertical"
             placeholder="决定 agent 的人格与工作方式"
-            @input="emit('dirty', true)"
+            @input="scheduleSave"
+            @blur="save"
           />
         </el-form-item>
 
@@ -82,7 +91,7 @@ onMounted(load)
                 show-input
                 :show-input-controls="false"
                 size="small"
-                @input="emit('dirty', true)"
+                @input="scheduleSave"
               />
             </el-form-item>
           </el-col>
@@ -94,7 +103,7 @@ onMounted(load)
                 :max="100"
                 size="small"
                 controls-position="right"
-                @change="emit('dirty', true)"
+                @change="scheduleSave"
               />
             </el-form-item>
           </el-col>
@@ -104,14 +113,10 @@ onMounted(load)
           <el-switch
             v-model="form.enableThinking"
             active-text="启用深度思考（enable_thinking，部分模型支持）"
-            @change="emit('dirty', true)"
+            @change="scheduleSave"
           />
         </el-form-item>
       </el-form>
-
-      <div class="foot">
-        <el-button type="primary" :loading="busy" @click="save">保存</el-button>
-      </div>
 
       <el-divider content-position="left">数据位置</el-divider>
       <div class="path-row">
@@ -129,11 +134,6 @@ onMounted(load)
   flex-direction: column;
   gap: 8px;
   min-height: 120px;
-}
-
-.foot {
-  display: flex;
-  justify-content: flex-end;
 }
 
 .path-row {

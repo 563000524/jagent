@@ -56,11 +56,14 @@ public class ToolService {
         return !disabled(userId).contains(toolName);
     }
 
-    /** 保存开关：enabled 之外的已实现工具一律进 deny */
-    public Set<String> save(String userId, List<String> enabled) {
+    /**
+     * 保存开关：allNames 里不在 enabled 的一律进 deny。
+     * allNames 由配置页从实际 agent 枚举后回传 —— 保证新工具/未分组工具也能被正确关闭。
+     */
+    public Set<String> save(String userId, List<String> enabled, List<String> allNames) {
         Set<String> on = new LinkedHashSet<>(enabled == null ? List.of() : enabled);
-        Set<String> deny = new LinkedHashSet<>();
-        for (String name : ToolCatalog.implementedNames()) {
+        Set<String> deny = new LinkedHashSet<>(ToolCatalog.DEFAULT_DENY);
+        for (String name : allNames == null ? ToolCatalog.implementedNames() : allNames) {
             if (!on.contains(name)) {
                 deny.add(name);
             }
@@ -77,7 +80,8 @@ public class ToolService {
     }
 
     private Set<String> readDeny(Path file) {
-        Set<String> deny = new LinkedHashSet<>();
+        // 默认禁用项永远合并进去（如 web_search：harness 无条件注册但无 key 不可用）
+        Set<String> deny = new LinkedHashSet<>(ToolCatalog.DEFAULT_DENY);
         if (!Files.exists(file)) {
             return deny;
         }

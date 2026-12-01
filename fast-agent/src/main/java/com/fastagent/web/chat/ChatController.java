@@ -59,7 +59,7 @@ public class ChatController {
     public RunHandle run(@RequestBody RunReq body, HttpServletRequest req) {
         String userId = AuthSupport.requireUserId(req);
         return chatService.startRun(body.groupId(), userId, body.sessionId(),
-                body.text(), body.modelId());
+                body.textWithAttachments(), body.modelId());
     }
 
     /** 可重复读的对话消息流：从 pos 字节处开始推 SSE，追平后继续跟随新事件 */
