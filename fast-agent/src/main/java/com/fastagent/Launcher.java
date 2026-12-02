@@ -20,6 +20,17 @@ import org.springframework.context.ConfigurableApplicationContext;
 public class Launcher {
 
     public static void main(String[] args) {
+        // 必须在这里设置：com.sun.webkit.network.NetworkContext 用 static final 记住这个开关，
+        // 一旦类被加载就改不动了，所以要在任何 WebView/WebEngine 代码之前执行。
+        //
+        // 关掉 HTTP/2 加载器的原因：开着时 WebView 的每个 http(s) 请求都走 JDK HttpClient，
+        // WebKit 某些内部请求（鼠标/键盘事件处理中触发的资源加载）传下来的 method 是 null，
+        // HTTP2Loader 构造里 requireNonNull 直接抛 NPE —— 而这个异常是从
+        // Thread.run() 冒出来的，会把整个 JavaFX Application Thread 打死，界面随之假死
+        // （表现为「正在生成」不消失、点停止没反应）。
+        // 关掉后走老的 URLLoader（HttpURLConnection），不存在这个 null method 问题。
+        System.setProperty("com.sun.webkit.useHTTP2Loader", "false");
+
         AppBootstrap.init("JavaFX + WebView + Vue3 + Spring Boot");
 
         // 桌面版端口交给系统分配；冲突时由 AppBootstrap 换高位随机端口重试

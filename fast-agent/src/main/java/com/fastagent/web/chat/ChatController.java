@@ -18,6 +18,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -54,12 +55,20 @@ public class ChatController {
     @Autowired
     private ConfirmService confirmService;
 
-    /** 受理一轮对话，立即返回 sessionId / threadId */
+    /**
+     * 受理一轮对话（普通 JSON）：附件只带磁盘路径，不带文件字节。
+     * 立即返回 sessionId / threadId，推理在后台跑。
+     *
+     * <p>为什么不用 multipart：界面跑在 JavaFX WebView 里，它的 FormData 一旦含 File
+     * 就把整个 body 丢掉（实测服务端收到 0 字节），浏览器端上传文件在这个壳里做不到。
+     * 而文件本来就已在磁盘（Ctrl+V 由 JavaFX 落盘、+ 按钮由原生文件框给路径），
+     * 所以前端只回传路径，后端按路径复制到用户数据根。
+     */
     @PostMapping("/run")
     public RunHandle run(@RequestBody RunReq body, HttpServletRequest req) {
         String userId = AuthSupport.requireUserId(req);
         return chatService.startRun(body.groupId(), userId, body.sessionId(),
-                body.textWithAttachments(), body.modelId());
+                body.text(), body.modelId(), body.attachments());
     }
 
     /** 可重复读的对话消息流：从 pos 字节处开始推 SSE，追平后继续跟随新事件 */

@@ -976,14 +976,30 @@ onMounted(async () => {
         const f = p.value || {}
         if (!f.path) return
         const st = ensureStream(p.sessionId)
+        const list = st.files || (st.files = [])
+        const action = f.action || ''
+        // 制品区只显示最终结果（与后端 MessageView 的 finalFiles 规则一致）：
+        //   delivered（模型显式交付）优先；没有交付时只留最后一次写入/编辑；
+        //   读取文件一律不进制品。
+        if (action === 'read') return
+        if (action === 'delivered') {
+          // 一旦出现正式交付，之前那些中间产物全部让位
+          for (let i = list.length - 1; i >= 0; i--) {
+            if (list[i].action !== 'delivered') list.splice(i, 1)
+          }
+        } else {
+          // write / edit：本轮已有交付就忽略；否则只保留最新这一个
+          if (list.some((x) => x.action === 'delivered')) return
+          list.length = 0
+        }
         // 同一轮同名文件被重写：删掉旧条目再追加，卡片只留最新那份
-        const i = (st.files || []).findIndex((x) => x.path === f.path)
-        if (i >= 0) st.files.splice(i, 1)
-        st.files.push({
+        const i = list.findIndex((x) => x.path === f.path)
+        if (i >= 0) list.splice(i, 1)
+        list.push({
           path: f.path,
           name: f.name || f.path,
           size: Number(f.size) || 0,
-          action: f.action || '',
+          action,
           preview: f.preview || 'none',
           description: f.description || ''
         })
@@ -1129,18 +1145,7 @@ onUnmounted(() => {
 
         <div v-else class="chat-col">
           <el-alert
-            v-if="currentStream?.running"
-            type="info"
-            :closable="false"
-            class="status"
-            show-icon
-          >
-            <template #title>
-              <span class="status-text"><span class="spinner"></span>正在生成…</span>
-            </template>
-          </el-alert>
-          <el-alert
-            v-else-if="currentStream?.error"
+            v-if="currentStream?.error"
             type="error"
             :closable="false"
             class="status"

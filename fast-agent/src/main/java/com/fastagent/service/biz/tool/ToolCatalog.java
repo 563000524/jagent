@@ -75,6 +75,8 @@ public final class ToolCatalog {
                                 "把本地图片作为多模态内容送入上下文（需模型开启 supportsImages）", true))),
 
                 new Group("web", "联网", List.of(
+                        new Item("search_web", "WebSearch", "联网搜索",
+                                "按关键词搜网页（AnySearch，匿名免 key）", true),
                         new Item("web_fetch", "WebFetch", "抓取网页", "取 URL 正文（无需 key）", true))),
 
                 new Group("task", "任务板", List.of(

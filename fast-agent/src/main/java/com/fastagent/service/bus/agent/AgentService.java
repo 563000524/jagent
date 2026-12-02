@@ -90,6 +90,8 @@ public class AgentService {
     private AskUserTool askUserTool;
     @Autowired
     private PythonTool pythonTool;
+    @Autowired
+    private com.fastagent.service.external.tool.WebSearchTool webSearchTool;
     private final Map<String, HarnessAgent> cache = new ConcurrentHashMap<>();
 
     /**
@@ -342,6 +344,9 @@ public class AgentService {
         toolkit.registerTool(deferredTool);
         toolkit.registerTool(askUserTool);
         toolkit.registerTool(pythonTool);
+        // 联网搜索：harness 自带的 web_search 硬编码 Tavily、需环境变量且国内不通，
+        // 已默认 deny；这里换成 AnySearch（匿名免 key）的自有实现，工具名 search_web
+        toolkit.registerTool(webSearchTool);
         return toolkit;
     }
 

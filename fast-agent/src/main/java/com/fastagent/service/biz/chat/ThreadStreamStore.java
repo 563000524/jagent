@@ -63,9 +63,18 @@ public class ThreadStreamStore {
      */
     public void userMessage(String userId, String groupId, String sessionId,
                             String threadId, String text) {
+        userMessage(userId, groupId, sessionId, threadId, text, java.util.List.of());
+    }
+
+    /** 带附件落盘记录的用户消息（附件 chip 历史回看用） */
+    public void userMessage(String userId, String groupId, String sessionId,
+                            String threadId, String text, java.util.List<?> files) {
         prepare(userId, groupId, sessionId, threadId);
+        java.util.Map<String, Object> value = new java.util.LinkedHashMap<>();
+        value.put("text", text);
+        if (files != null && !files.isEmpty()) value.put("files", files);
         append(userId, groupId, sessionId, threadId,
-                new CustomEvent("user_message", Map.of("text", text)));
+                new CustomEvent("user_message", value));
         finish(userId, groupId, sessionId, threadId);
     }
 
@@ -559,10 +568,39 @@ public class ThreadStreamStore {
             return null;
         }
         return new Item("assistant", meta.threadId(), content.toString(), reasoning.toString(),
-                new ArrayList<>(files.values()), meta.createdAt(),
+                finalFiles(files), meta.createdAt(),
                 tokens[0], tokens[1], tokens[2],
                 span[0] > 0 && span[1] >= span[0] ? span[1] - span[0] : 0,
                 new ArrayList<>(confirms.values()));
+    }
+
+    /**
+     * 制品区只留「最终结果」，中间产物不显示。
+     *
+     * <p>规则（与前端实时渲染保持一致）：
+     * <ul>
+     *   <li>本轮有显式交付（{@code action=delivered}，即模型调了交付工具）→ 只保留它们；</li>
+     *   <li>否则退化为<b>最后一次写入/编辑</b>的文件 —— 有些 skill 直接用 write_file 写成品、
+     *       不调交付工具，全丢掉会让用户看不到任何产物；</li>
+     *   <li>{@code read} 一律不算制品（读文件本来就不该出现在产物里）。</li>
+     * </ul>
+     * 事件流本身不裁剪：中间文件仍完整留在 JSONL 里，回看/排查时都还在。
+     */
+    private static List<FileView> finalFiles(Map<String, FileView> files) {
+        List<FileView> delivered = new ArrayList<>();
+        FileView lastWrite = null;
+        for (FileView f : files.values()) {
+            String action = f.action() == null ? "" : f.action();
+            if ("delivered".equals(action)) {
+                delivered.add(f);
+            } else if ("write".equals(action) || "edit".equals(action)) {
+                lastWrite = f;
+            }
+        }
+        if (!delivered.isEmpty()) {
+            return delivered;
+        }
+        return lastWrite == null ? List.of() : List.of(lastWrite);
     }
 
     // ---------- 内部 ----------

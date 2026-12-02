@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api, logFrontend } from '../api/bridge'
 import MarkdownBlock from './MarkdownBlock.vue'
 import FileCard from './FileCard.vue'
@@ -60,12 +60,11 @@ const pending = ref([])
 const input = ref('')
 
 /**
- * 各会话的附件草稿：`sessionId -> [{name, path, size, type, uploading}]`。
+ * 各会话的附件草稿：`sessionId -> [{file, name, size, type}]`。
  * 与文字草稿一样按会话隔离（ChatPanel 常驻，切会话不销毁）。
  */
 const attachments = ref([])
 const attachmentsBySession = {}
-const uploading = ref(false)
 /**
  * 各会话的输入草稿：`sessionId -> 文字`。
  *
@@ -287,6 +286,26 @@ function commonRatio(a, b) {
  */
 const composing = ref(false)
 
+/**
+ * 生成中「耗时」的秒表：只在 running 时每秒 +1，让那行小字在思考过程中就在走。
+ * 不加这个的话耗时只有等本轮结束才有值（原生的结束事件才带最终耗时）。
+ */
+const nowTs = ref(Date.now())
+let tickTimer = 0
+watch(
+  () => props.stream?.running,
+  (on) => {
+    clearInterval(tickTimer)
+    if (!on) return
+    nowTs.value = Date.now()
+    tickTimer = setInterval(() => {
+      nowTs.value = Date.now()
+    }, 1000)
+  },
+  { immediate: true }
+)
+onUnmounted(() => clearInterval(tickTimer))
+
 const items = computed(() => {
   // pending 里是「刚发出去、还没落库」的几条用户消息：条数很少，这里现算 meta 不会影响性能；
   // 历史消息的 meta 已经在 load() 时算好挂上（见 withMeta 的注释）。
@@ -294,14 +313,21 @@ const items = computed(() => {
   const st = props.stream
   if (!st) return list
 
+  // 生成中的耗时：原生的结束事件才带最终耗时，这里用开始时间 + 每秒 tick 现算
+  const startedAt = st.startedAt || 0
+  const liveDuration = st.durationMs
+    || (st.running && startedAt ? Math.max(0, nowTs.value - startedAt) : 0)
+
   const live = {
     role: 'assistant',
     content: st.content,
     reasoning: st.reasoning,
     // 光标只跟 running 走：写死 true 会让生成结束后光标一直闪
     streaming: !!st.running,
+    // 时间取本轮开始时刻，这样「思考中」就有东西可显示
+    timestamp: startedAt ? new Date(startedAt).toISOString() : '',
     // 本轮耗时 / token：耗时前端自算，token 来自 AgentScope 的 MODEL_CALL_END 事件
-    durationMs: st.durationMs || 0,
+    durationMs: liveDuration,
     inputTokens: st.inputTokens || 0,
     outputTokens: st.outputTokens || 0,
     totalTokens: st.totalTokens || 0,
@@ -313,6 +339,8 @@ const items = computed(() => {
     confirmations: [],
     threadId: st.threadId || ''
   }
+  // 生成中也要有那行小字（耗时每秒变、token 随事件累加）
+  live.meta = metaParts(live)
 
   if (!st.running && !st.content && !st.reasoning && !live.tools.length) {
     if (st.error) {
@@ -570,48 +598,84 @@ watch(
  * 输入框上方那一条条，可以攒好几条、插队、改文字、取消；这一轮结束由外层依次发出。
  * 停在等人机交互答复时同理：那一轮没结束，也先排队。
  */
-/** 从剪贴板 / 拖拽里挑出文件并上传；粘贴图片时阻止默认（否则会插成 <img> 文本） */
-async function addFiles(files) {
-  const list = Array.from(files || []).filter((f) => f && f.size)
-  if (!list.length) return
-  uploading.value = true
+
+/** 图片附件：type 可能为空（原生文件框只给路径），再按扩展名兜一层 */
+const IMG_EXT = /\.(png|jpe?g|gif|bmp|webp)$/i
+function isImageAttach(a) {
+  return (a.type || '').startsWith('image/') || IMG_EXT.test(a.name || '')
+}
+
+/** 上一次发送的附件（时间 + 路径）：用于丢弃晚到的原生回调，避免发送后 chip 又出现 */
+let lastSentAt = 0
+const lastSentPaths = new Set()
+
+/**
+ * 把磁盘上的文件加到 chip。
+ *
+ * 附件只记路径、不读内容：界面在 JavaFX WebView 里，FormData 一旦含 File 就整个
+ * body 发不出去（实测 0 字节），所以上传必须绕开浏览器 —— 后端按路径直接复制文件。
+ *
+ * @param {Array} list [{path,name,size,type}]（原生文件框 / Ctrl+V 落盘后回调）
+ */
+function loadFilesByPath(list) {
+  if (!list || !list.length) return
+  // 刚发出去的那批附件：原生侧的回调偶尔会晚到（Ctrl+V 的 executeScript 排在同一帧末尾），
+  // 不清掉的话发送完 chip 又会冒出来。1.5s 内同路径直接忽略。
+  const justSent = Date.now() - lastSentAt < 1500 ? lastSentPaths : null
+  const incoming = list.filter((f) => !(justSent && f.path && justSent.has(f.path)))
+  if (!incoming.length) return
+  for (const f of incoming) {
+    const name = f.name || String(f.path).split(/[\\/]/).pop()
+    // 去重：同路径，或同名同大小，视为同一个文件
+    if (attachments.value.some((a) => a.path === f.path || (a.name === name && a.size === f.size))) continue
+    attachments.value.push({
+      path: f.path,
+      name,
+      size: f.size || 0,
+      type: f.type || ''
+    })
+  }
+  attachmentsBySession[props.sessionId] = attachments.value.slice()
+}
+
+/** 输入框左下角的 +：弹原生文件选择框，直接拿路径 */
+async function pickFiles() {
   try {
-    for (const f of list) {
-      const placeholder = { name: f.name || 'pasted-image', size: f.size, type: f.type, uploading: true }
-      attachments.value.push(placeholder)
-      try {
-        const saved = await api.uploadAttachment(f, props.sessionId)
-        Object.assign(placeholder, saved, { uploading: false })
-      } catch (e) {
-        const i = attachments.value.indexOf(placeholder)
-        if (i >= 0) attachments.value.splice(i, 1)
-        emit('notify', '附件上传失败：' + (e?.message || e), 'error')
-      }
-    }
-    attachmentsBySession[props.sessionId] = attachments.value.slice()
-  } finally {
-    uploading.value = false
+    const r = await api.pickFiles()
+    const files = r?.files || []
+    if (!files.length) return
+    loadFilesByPath(files)
+  } catch (err) {
+    emit('notify', '选择文件失败：' + (err?.message || err), 'error')
   }
 }
 
 function onPaste(e) {
+  // 桌面壳里的文件粘贴由 JavaFX 侧读剪贴板（网页拿不到），这里只兜浏览器；
+  // 但浏览器里拿到的 File 没有磁盘路径，后端收不了，所以直接引导用 + 按钮。
   const files = e.clipboardData?.files
   if (files && files.length) {
     e.preventDefault()
-    addFiles(files)
+    emit('notify', '请点输入框左下角的 + 选择文件')
   }
+}
+
+/**
+ * 拖拽文件：JavaFX WebView 走的是同一套 Pasteboard（PasteboardJava.cpp 里
+ * fileTypeFollowingSymlinks 等未实现），和粘贴文件一样拿不到 File 对象，
+ * 所以这条路径只在浏览器里可用；桌面壳里明确提示改用 + 按钮，避免「拖了没反应」。
+ */
+function onDragOver(e) {
+  if (!e.dataTransfer) return
+  e.preventDefault()
+  e.dataTransfer.dropEffect = 'copy'
 }
 
 function onDrop(e) {
-  const files = e.dataTransfer?.files
-  if (files && files.length) {
-    e.preventDefault()
-    addFiles(files)
-  }
-}
-
-function onDragOver(e) {
-  if (e.dataTransfer?.types?.includes('Files')) e.preventDefault()
+  e.preventDefault()
+  // 拖拽在 JavaFX WebView 里拿不到文件（同一套 Pasteboard 未实现），
+  // 浏览器里拿到的 File 又没有磁盘路径 —— 统一引导用 + 按钮（走原生文件框拿路径）。
+  emit('notify', '请点输入框左下角的 + 选择文件')
 }
 
 function removeAttachment(i) {
@@ -621,15 +685,28 @@ function removeAttachment(i) {
 
 function submit() {
   const text = input.value.trim()
-  const files = attachments.value.filter((a) => !a.uploading && a.path)
+  // 附件只有路径（文件不经过浏览器，后端按路径复制）
+  const files = attachments.value.slice()
   if (!text && !files.length) return
   input.value = ''
   drafts[props.sessionId] = ''
+  // 记住这批刚发出去的，晚到的原生回调据此丢弃
+  lastSentAt = Date.now()
+  lastSentPaths.clear()
+  for (const f of files) if (f.path) lastSentPaths.add(f.path)
   attachments.value = []
   attachmentsBySession[props.sessionId] = []
+  // 再补一次清理：切会话/加载历史等逻辑在同一帧内可能把旧数组写回来
+  nextTick(() => {
+    if (!attachments.value.length) return
+    if (attachments.value.some((a) => files.includes(a))) {
+      attachments.value = attachments.value.filter((a) => !files.includes(a))
+      attachmentsBySession[props.sessionId] = attachments.value.slice()
+    }
+  })
   // 气泡里显示附件名（模型侧收到的是路径清单，由 ChatService 注入）
   const bubble = files.length
-    ? text + (text ? '\n\n' : '') + files.map((a) => '📎 ' + a.name).join('\n')
+    ? text + (text ? '\n\n' : '') + files.map((a) => '[附件] ' + a.name).join('\n')
     : text
   if (running.value || props.queue.length) {
     emit('enqueue', text, files)
@@ -667,7 +744,12 @@ function useSuggestion(text) {
 
 // 正文渲染交给 markdown-it（见文件顶部），这里不再做「按 ``` 分段」的土办法
 
-onMounted(() => scrollToBottom(true))
+onMounted(() => {
+  // Ctrl+V 粘贴文件：JavaFX 侧读到系统剪贴板里的文件后，落盘并把路径回调到这里。
+  // （网页 JS 拿不到 clipboardData.files，WebKit 的 Pasteboard 相关方法未实现。）
+  if (typeof window !== 'undefined') window.__jagentPasteFiles = loadFilesByPath
+  scrollToBottom(true)
+})
 </script>
 
 <template>
@@ -728,7 +810,12 @@ onMounted(() => scrollToBottom(true))
           <div v-if="m.streaming && m.content" class="text plain">{{ m.content }}</div>
           <MarkdownBlock v-else-if="m.content" :text="m.content" />
 
-          <span v-if="m.streaming" class="caret"></span>
+          <!-- 生成中状态：放在回答气泡里（正文还没出来时显示「正在生成…」） -->
+          <div v-if="m.streaming" class="streaming-status">
+            <span class="spinner"></span>
+            <span>{{ m.content ? '正在生成…' : '正在思考…' }}</span>
+            <span v-if="m.content" class="caret"></span>
+          </div>
 
           <!-- 历史消息上挂的人机确认：未作答的可点开作答；已作答的可点开看当时的答案快照 -->
           <div v-if="m.confirmations && m.confirmations.length" class="confirms">
@@ -768,8 +855,9 @@ onMounted(() => scrollToBottom(true))
 
           <el-alert v-if="m.error" :title="m.error" type="error" :closable="false" show-icon class="err" />
 
+          <!-- 生成中也显示：时间 · 耗时（每秒走）· token（随事件累加）· threadId -->
           <div
-            v-if="m.role === 'assistant' && !m.streaming && !m.error && m.meta && m.meta.length"
+            v-if="m.role === 'assistant' && !m.error && m.meta && m.meta.length"
             class="meta"
           >
             <span v-for="(p, pi) in m.meta" :key="pi">{{ p }}</span>
@@ -810,11 +898,22 @@ onMounted(() => scrollToBottom(true))
 
       <div v-else class="composer-box" @paste="onPaste" @drop="onDrop" @dragover="onDragOver">
         <div v-if="attachments.length" class="attach-list">
-          <div v-for="(a, i) in attachments" :key="a.path || a.name + i" class="attach-chip">
-            <span class="attach-icon">{{ (a.type || '').startsWith('image/') ? '🖼' : '📎' }}</span>
+          <div v-for="(a, i) in attachments" :key="(a.path || a.name) + i" class="attach-chip">
+            <svg v-if="isImageAttach(a)" class="attach-icon"
+                 viewBox="0 0 24 24" width="13" height="13" fill="none"
+                 stroke="currentColor" stroke-width="2"
+                 stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="2"/>
+              <circle cx="8.5" cy="8.5" r="1.5"/>
+              <path d="M21 15l-5-5L5 21"/>
+            </svg>
+            <svg v-else class="attach-icon" viewBox="0 0 24 24" width="13" height="13" fill="none"
+                 stroke="currentColor" stroke-width="2"
+                 stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
+            </svg>
             <span class="attach-name">{{ a.name }}</span>
-            <span v-if="a.uploading" class="attach-loading">上传中…</span>
-            <span v-else class="attach-remove" title="移除附件" @click="removeAttachment(i)">×</span>
+            <span class="attach-remove" title="移除附件" @click="removeAttachment(i)">×</span>
           </div>
         </div>
         <el-input
@@ -831,6 +930,23 @@ onMounted(() => scrollToBottom(true))
         />
 
         <div class="composer-actions">
+          <div class="composer-left">
+            <el-tooltip content="选择要发送的文件" placement="top" :show-after="400">
+              <el-button
+                text
+                size="small"
+                class="attach-btn"
+                :disabled="running"
+                @click="pickFiles"
+              >
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none"
+                     stroke="currentColor" stroke-width="2"
+                     stroke-linecap="round">
+                  <path d="M12 5v14M5 12h14"/>
+                </svg>
+              </el-button>
+            </el-tooltip>
+          </div>
           <div class="composer-right">
             <span
               v-if="balanceText"
@@ -1181,6 +1297,26 @@ onMounted(() => scrollToBottom(true))
   animation: blink 1.1s steps(2) infinite;
 }
 
+/* 生成中状态（在回答气泡里）：小旋转环 + 文字 */
+.streaming-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-3);
+  margin-top: 6px;
+}
+.streaming-status .spinner {
+  width: 11px;
+  height: 11px;
+  flex: none;
+  border-radius: 50%;
+  border: 1.5px solid var(--border-strong, #d1d5db);
+  border-top-color: var(--accent);
+  animation: spin 0.9s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
 @keyframes blink {
   50% {
     opacity: 0;
@@ -1237,7 +1373,7 @@ onMounted(() => scrollToBottom(true))
   border-radius: 7px; font-size: 12px;
 }
 .attach-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.attach-loading { color: var(--text-3); font-size: 11px; }
+.attach-icon { flex: none; color: var(--text-3); }
 .attach-remove { cursor: pointer; color: var(--text-3); font-size: 15px; line-height: 1; padding: 0 2px; }
 .attach-remove:hover { color: var(--danger, #f56c6c); }
 
@@ -1268,11 +1404,24 @@ onMounted(() => scrollToBottom(true))
 .composer-actions {
   display: flex;
   align-items: center;
-  /* 只剩模型下拉 + 发送按钮，统一靠右 */
-  justify-content: flex-end;
+  /* 左边是附件按钮，右边是模型下拉 + 发送 */
+  justify-content: space-between;
   gap: 10px;
   padding-top: 6px;
 }
+
+.composer-left {
+  display: flex;
+  align-items: center;
+}
+
+.attach-btn {
+  font-size: 15px;
+  line-height: 1;
+  padding: 2px 6px;
+  opacity: 0.75;
+}
+.attach-btn:hover { opacity: 1; }
 
 .composer-right {
   display: flex;

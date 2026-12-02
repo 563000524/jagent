@@ -11,6 +11,7 @@ import com.fastagent.web.system.resp.HealthResp;
 import com.fastagent.util.AuthSupport;
 import com.fastagent.util.ApiException;
 import com.fastagent.service.external.jfx.DirectoryPicker;
+import com.fastagent.service.external.jfx.FilePicker;
 import com.fastagent.util.Opener;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -34,6 +35,36 @@ public class SystemController {
         // 按用户的数据与日志路径走鉴权接口（/api/config 的 agentDir、/api/system/open-log-dir）
         return new HealthResp("ok", VERSION, AppPaths.baseDir().toString(),
                 String.valueOf(AppPaths.exeDir()));
+    }
+
+    /**
+     * 弹原生「选择文件」框（输入框左下角的 📎 按钮）。
+     * 返回选中的绝对路径列表；取消返回空列表。
+     */
+    @PostMapping("/pick-files")
+    public Map<String, Object> pickFiles() {
+        try {
+            java.util.List<String> paths = FilePicker.pick("选择要发送的文件");
+            java.util.List<Map<String, Object>> files = new java.util.ArrayList<>();
+            for (String p : paths) {
+                java.nio.file.Path f = java.nio.file.Path.of(p);
+                long size = 0;
+                try {
+                    size = java.nio.file.Files.size(f);
+                } catch (Exception ignored) {
+                    // 取不到大小不影响添加
+                }
+                Map<String, Object> m = new java.util.LinkedHashMap<>();
+                m.put("path", p);
+                m.put("name", f.getFileName().toString());
+                m.put("size", size);
+                files.add(m);
+            }
+            return Map.of("files", files, "cancelled", files.isEmpty());
+        } catch (IllegalStateException e) {
+            // 非桌面模式（浏览器调试）：给可读提示
+            throw new ApiException(400, e.getMessage());
+        }
     }
 
     @PostMapping("/log")

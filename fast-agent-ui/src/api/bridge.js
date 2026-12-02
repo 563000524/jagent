@@ -37,22 +37,6 @@ function broadcastUnauthorized() {
 
 // ---------- 请求 ----------
 
-/** multipart 上传：不设 Content-Type，让浏览器自动带 boundary；令牌仍要带 */
-async function reqForm(method, path, form) {
-  const headers = {}
-  const token = getToken()
-  if (token) headers['Authorization'] = 'Bearer ' + token
-  const res = await fetch(path, { method, headers, body: form })
-  const text = await res.text()
-  if (res.status === 401) {
-    setToken('')
-    broadcastUnauthorized()
-    throw new Error(extractMessage(text, '登录已过期，请重新登录'))
-  }
-  if (!res.ok) throw new Error(extractMessage(text, `HTTP ${res.status}`))
-  return text ? JSON.parse(text) : null
-}
-
 async function req(method, path, body) {
   const headers = {}
   const token = getToken()
@@ -249,12 +233,20 @@ function ensureStreamReader(sessionId, threadId, fromTail = false) {
  * @returns {Promise<string>} sessionId（新建会话时以后端返回的为准）
  */
 async function sendRun(groupId, sessionId, text, modelId, attachments = []) {
+  // 附件只带磁盘路径，不带文件字节：JavaFX WebView 的 FormData 含 File 时
+  // 整个 body 会丢（实测服务端收到 0 字节），所以文件由后端按路径复制，
+  // 上传全程不经过浏览器。
   const handle = await req('POST', '/api/chat/run', {
     sessionId: sessionId || '',
     text,
     groupId,
     modelId: modelId || '',
-    attachments
+    attachments: (attachments || []).map((a) => ({
+      path: a.path,
+      name: a.name,
+      size: a.size || 0,
+      type: a.type || ''
+    }))
   })
   const realId = handle?.sessionId || sessionId
   const threadId = handle?.threadId
@@ -338,16 +330,11 @@ export const api = {
   saveConfig: (cfg) => req('POST', '/api/config/save', cfg),
 
   // 工具开关：写 harness 认的 <数据空间>/<userId>/tools.json（只维护 deny 列表）
+  // 弹原生文件选择框（输入框 + 按钮）：返回 { files: [{path,name,size}], cancelled }
+  pickFiles: () => req('POST', '/api/system/pick-files'),
+
   listTools: () => req('POST', '/api/tools'),
   saveTools: (enabled, allNames) => req('POST', '/api/tools/save', { enabled, allNames }),
-
-  // 附件上传：输入框 Ctrl+V / 拖拽的文件 → 存到用户数据根，返回绝对路径
-  uploadAttachment: (file, sessionId) => {
-    const fd = new FormData()
-    fd.append('file', file)
-    fd.append('sessionId', sessionId || '')
-    return reqForm('POST', '/api/files/upload', fd)
-  },
 
   // Skill 管理：列出、开关（目录改名）、查看详情
   listSkills: () => req('POST', '/api/skills/list'),

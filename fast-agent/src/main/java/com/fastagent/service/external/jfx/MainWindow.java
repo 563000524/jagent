@@ -11,6 +11,7 @@ import javafx.scene.image.Image;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyCodeCombination;
 import javafx.scene.input.KeyCombination;
+import javafx.scene.input.KeyEvent;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.StackPane;
 import javafx.scene.web.WebEngine;
@@ -31,6 +32,8 @@ import javafx.stage.StageStyle;
 public class MainWindow extends Application {
 
     private static volatile int port = 0;
+    /** 上次处理 Ctrl+V 的时间戳：同一个按键 filter 会被触发两次（实测间隔 ~20ms），用它去重 */
+    private static volatile long lastPasteAt = 0;
     /** 版本号，由 {@code Launcher} 从 application.yml 读出来塞进来（JavaFX 侧拿不到 Spring 容器） */
     private static volatile String version = "";
 
@@ -133,6 +136,27 @@ public class MainWindow extends Application {
                 new KeyCodeCombination(KeyCode.R, KeyCombination.CONTROL_DOWN),
                 engine::reload);
 
+        // Ctrl+V 粘贴文件：网页里的 JS 拿不到 clipboardData.files（WebKit 的 PasteboardJava.cpp
+        // 里 fileTypeFollowingSymlinks 等仍未实现，JDK-8096775），只能由 JavaFX 侧读系统剪贴板。
+        // 这里【不 consume 事件、不动剪贴板】：读到文件就落盘 + 把路径回调给前端加 chip，
+        // 剪贴板保持原样（可反复粘贴，也能粘到别处）。纯文本粘贴完全不受影响。
+        webView.addEventFilter(KeyEvent.KEY_PRESSED, e -> {
+            if (!e.isControlDown() || e.isAltDown() || e.isShiftDown()) return;
+            long now = System.currentTimeMillis();
+            if (now - lastPasteAt < 300) return; // 同一按键被触发两次时只处理第一次
+            if (!ClipboardFiles.hasFilesOnFx()) return; // 纯文本：什么都不做
+            lastPasteAt = now;
+            java.util.List<ClipboardFiles.ClipFile> files = ClipboardFiles.saveOnFx();
+            if (files.isEmpty()) return;
+            try {
+                String json = new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(files);
+                engine.executeScript(
+                        "window.__jagentPasteFiles && window.__jagentPasteFiles(" + json + ")");
+            } catch (Exception ex) {
+                AppLog.warn("通知前端剪贴板文件失败: %s", ex.getMessage());
+            }
+        });
+
         String url = "http://127.0.0.1:" + port + "/";
         AppLog.info("加载页面: %s", url);
         engine.load(url);
@@ -141,6 +165,7 @@ public class MainWindow extends Application {
         // DirectoryPicker = 选择文件夹；FileSaveDialog = 下载卡片上的「另存为」
         DirectoryPicker.setOwner(stage);
         FileSaveDialog.setOwner(stage);
+        FilePicker.setOwner(stage);
 
         stage.setTitle("JAgent");
         stage.initStyle(StageStyle.UNDECORATED);

@@ -2,7 +2,9 @@ package com.fastagent.service.bus.agent;
 
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.event.AgentEvent;
+import io.agentscope.core.message.ContentBlock;
 import io.agentscope.core.message.Msg;
+import io.agentscope.core.message.TextBlock;
 import io.agentscope.core.message.UserMessage;
 import io.agentscope.harness.agent.HarnessAgent;
 import reactor.core.publisher.Flux;
@@ -25,7 +27,18 @@ public final class AgentRunner {
     /** 发起普通一轮，返回的 Flux 冷启动：订阅时才真正调用 agent。 */
     public static Flux<AgentEvent> start(HarnessAgent agent, String sessionId, String text,
                                          String userId, Map<String, Object> extra) {
-        Msg userMsg = new UserMessage("user", text);
+        Msg userMsg = new UserMessage("user", TextBlock.builder().text(text).build());
+        return agent.streamEvents(List.of(userMsg), context(userId, sessionId, extra));
+    }
+
+    /**
+     * 带内容块的一轮：文字 + 图片（ImageBlock）等一起下发。
+     * blocks 里第一个通常是 TextBlock，由 AttachmentService 组装好。
+     */
+    public static Flux<AgentEvent> start(HarnessAgent agent, String sessionId,
+                                         List<ContentBlock> blocks,
+                                         String userId, Map<String, Object> extra) {
+        Msg userMsg = new UserMessage("user", blocks.toArray(ContentBlock[]::new));
         return agent.streamEvents(List.of(userMsg), context(userId, sessionId, extra));
     }
 

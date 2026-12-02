@@ -57,6 +57,8 @@ public class ChatService {
     private ArtifactService artifacts;
     @Autowired
     private ThreadStreamStore streams;
+    @Autowired
+    private com.fastagent.service.biz.chat.AttachmentService attachments;
 
     /** 正在生成中的会话 key，用于「同一会话先停旧轮再开新轮」 */
     private final Set<String> running = ConcurrentHashMap.newKeySet();
@@ -87,9 +89,28 @@ public class ChatService {
      * @param sessionId 业务会话 id，同一上下文窗口的多轮共用；空串时新建
      */
     public RunHandle startRun(String groupId, String userId, String sessionId,
-                              String text, String modelId) {
+                              String text, String modelId,
+                              java.util.List<com.fastagent.web.chat.req.RunReq.Attachment> attachList) {
         // 未指定分组（前端新建任务默认落在 default，也可能老客户端传空）→ 建并回落默认分组
         groupId = groups.resolve(userId, groupId);
+
+        // 附件：按路径复制到用户数据根 + 按模型能力分流（图片 ImageBlock / 其他路径注入上下文）
+        boolean supportsImages = false;
+        com.fastagent.entity.model.ModelEntry modelEntry = resolveModelEntry(userId, groupId, sessionId, modelId);
+        if (modelEntry != null) supportsImages = modelEntry.isSupportsImages();
+        java.util.List<com.fastagent.service.biz.chat.AttachmentService.Source> sources =
+                new java.util.ArrayList<>();
+        if (attachList != null) {
+            for (com.fastagent.web.chat.req.RunReq.Attachment a : attachList) {
+                if (a == null || a.path() == null) continue;
+                sources.add(new com.fastagent.service.biz.chat.AttachmentService.Source(
+                        a.path(), a.name(), a.type()));
+            }
+        }
+        com.fastagent.service.biz.chat.AttachmentService.Prepared ap = attachments.prepare(
+                userId, sessionId, text, sources, supportsImages);
+        text = ap.contextText();
+
         Prepared p = prepare(groupId, userId, sessionId, text, modelId);
         String realId = p.sessionId();
         // 一次问答两条记录、两个 threadId：提问一条、回答一条（见 flow.txt 的追加顺序）
@@ -116,12 +137,12 @@ public class ChatService {
 
         // 提问先落一条自己的记录（自己的 threadId，一个文件，写完就结束），
         // 再开回答的事件流；两者都往会话流水 flow.txt 追加一行，顺序即对话顺序。
-        streams.userMessage(userId, groupId, realId, askThreadId, text);
+        streams.userMessage(userId, groupId, realId, askThreadId, text, ap.files());
         streams.begin(userId, groupId, realId, threadId);
         streams.appendFlow(userId, groupId, realId, askThreadId, "user");
         streams.appendFlow(userId, groupId, realId, threadId, "assistant");
         launch(groupId, userId, realId, threadId, key, start,
-                AgentRunner.start(agent, realId, text, userId, extra));
+                AgentRunner.start(agent, realId, ap.blocks(), userId, extra));
         return new RunHandle(realId, threadId);
     }
 
@@ -282,6 +303,22 @@ public class ChatService {
      * <p>指定或记录的那条被删掉、或没配 Key 时<b>静默回落</b>到默认模型 ——
      * 否则「删了一个模型，用到它的会话就全废了」。
      */
+    /** 仅用于判断图片能力：按 requested → 会话记录 → 默认，不写回会话（prepare 会正式解析并记回） */
+    private ModelEntry resolveModelEntry(String userId, String groupId, String sessionId, String requested) {
+        ModelEntry m = modelsService.byId(userId, requested);
+        if (m != null && m.usable()) return m;
+        if (sessionId != null && !sessionId.isBlank()) {
+            for (SessionInfo info : sessions.list(userId, groupId)) {
+                if (sessionId.equals(info.getSessionId())) {
+                    ModelEntry saved = modelsService.byId(userId, info.getModelId());
+                    if (saved != null && saved.usable()) return saved;
+                    break;
+                }
+            }
+        }
+        return modelsService.active(userId);
+    }
+
     private String resolveModel(String userId, SessionInfo info, String requested) {
         ModelEntry m = modelsService.byId(userId, requested);
         if (m != null && m.usable()) {

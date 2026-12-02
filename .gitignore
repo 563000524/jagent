@@ -29,3 +29,6 @@ cjh/
 
 # 系统提示词改写时的备份（正式文件是 system-prompt.md）
 fast-agent/src/main/resources/prompts/*.bak
+
+# 提示词等人工备份（只留在本地，不进库）
+backup/
