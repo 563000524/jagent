@@ -273,6 +273,12 @@ public class AgentService {
                 .sysPrompt(cfg.getSystemPrompt() + "\n\n" + ARTIFACT_INSTRUCTIONS)
                 .model(buildModel(model, cfg))
                 .generateOptions(buildGenerateOptions(cfg))
+                // 单轮推理的轮次上限。HarnessAgent.Builder 默认只有 10，对「查资料 → 探测环境
+                // → 写文件」这类多步任务极易触顶。触顶后 ReActAgent.summarizing() 会追加一条
+                // 「请直接总结」并用 tools=List.of() 再请求一次模型；模型不知道工具已被撤掉，
+                // 仍按模板生成工具调用，于是 `<｜...｜ calls>` 这类特殊标记落进 TextBlock，
+                // 前端 html:false 一转义就成了一坨没有格式的原文。30 轮给足余量，也仍兜得住死循环。
+                .maxIters(30)
                 // 不做人机交互中断：无 ask 规则，所有工具直接执行。
                 // 状态里已有的 permission_context 优先于这里（实测），旧会话要调
                 // ensurePermissionContext() 把落盘的旧规则迁移过来。
