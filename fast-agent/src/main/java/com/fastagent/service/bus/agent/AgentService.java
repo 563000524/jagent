@@ -39,6 +39,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.io.File;
+import java.time.Duration;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Map;
@@ -279,6 +280,15 @@ public class AgentService {
                 // 仍按模板生成工具调用，于是 `<｜...｜ calls>` 这类特殊标记落进 TextBlock，
                 // 前端 html:false 一转义就成了一坨没有格式的原文。30 轮给足余量，也仍兜得住死循环。
                 .maxIters(30)
+                // 长工具自动转后台：工具执行超过该时长仍没结果，AsyncToolMiddleware 就发一个
+                // 占位结果让本轮先收尾，工具继续在后台跑；跑完由 InboxMiddleware 从 MessageBus
+                // 读回后台完成事件、唤醒下一轮，模型再用 WaitAsyncResultsTool 取结果。
+                // 这样 PowerShell 扫盘这类慢命令不会再让整轮「卡住 / 停不掉」。
+                // 注意：MessageBus / AsyncToolRegistry / WaitAsyncResultsTool / InboxMiddleware
+                // 都是 2.1 框架在 build() 里按 workspace 自动装配的，这里只需给出转后台阈值。
+                // executionHostHandlesAsyncWork() 是 Durable 外部宿主专用（开了框架反而不自建
+                // bus），当前纯 HarnessAgent 模式不能开。
+                .asyncToolTimeout(Duration.ofSeconds(20))
                 // 不做人机交互中断：无 ask 规则，所有工具直接执行。
                 // 状态里已有的 permission_context 优先于这里（实测），旧会话要调
                 // ensurePermissionContext() 把落盘的旧规则迁移过来。

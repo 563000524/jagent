@@ -3,6 +3,7 @@ package com.fastagent.web.group.resp;
 import com.fastagent.entity.file.FileView;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * 返回给前端的一条消息。
@@ -23,6 +24,9 @@ import java.util.List;
  *                     即 agent 实际执行时间；老数据没有时间戳时为 0，界面不显示
  * @param files        这一轮产出/改动过的文件，挂在回答下方显示卡片。
  *                     来源是那一轮事件文件里的 {@code CUSTOM(file)} 事件
+ * @param widgets      这一轮模型生成的 SVG/HTML 卡片（show_widget），来源 {@code CUSTOM(widget)}。
+ *                     纯 Map（{key,title,code}），不能用 Jackson2 ObjectNode —— Spring Boot 4
+ *                     的 Jackson3 会把它反射成 getter 垃圾
  * @param threadId     本次提问/回答所属的 thread（界面在一行小字里显示，方便 debug）
  */
 public record MessageView(String role, String content, String reasoning,
@@ -30,6 +34,7 @@ public record MessageView(String role, String content, String reasoning,
                           int inputTokens, int outputTokens, int totalTokens,
                           long durationMs,
                           List<FileView> files,
+                          List<Map<String, Object>> widgets,
                           List<ConfirmView> confirmations,
                           String threadId) {
 }

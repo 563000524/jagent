@@ -23,7 +23,20 @@ const emit = defineEmits(['close', 'done'])
 const busy = ref(false)
 const answers = reactive({})   // questionId -> choice / string[]
 
-const call = computed(() => (props.confirm.toolCalls || [])[0] || {})
+const call = computed(() => {
+  const calls = props.confirm.toolCalls || []
+  if (calls.length) return calls[0]
+  // 历史快照里 toolCalls 偶尔会为空（确认结果早于请求落盘、或旧数据）。
+  // decisions 里保留着题目和参数，反推出一个等价的 ask_user 调用，
+  // 否则只读弹窗只会显示「模型请求执行工具 {} / 拒绝」。
+  const decisions = props.confirm.decisions || {}
+  const id = Object.keys(decisions)[0]
+  const args = id ? decisions[id]?.editedArgs : null
+  if (args && (args.questions || args.answers)) {
+    return { id, name: 'ask_user', input: args }
+  }
+  return {}
+})
 const input = computed(() => call.value.input || {})
 const isAskUser = computed(() => call.value.name === 'ask_user')
 const questions = computed(() => {

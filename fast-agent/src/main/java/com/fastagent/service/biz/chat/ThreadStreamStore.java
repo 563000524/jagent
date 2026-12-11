@@ -311,12 +311,12 @@ public class ThreadStreamStore {
      *                   老的事件文件没有 {@code ts} 字段，此时为 0，界面不显示。
      */
     /** 一轮里的某次人机确认（历史回看据此重建表单快照） */
-    public record ConfirmView(String replyId, List<ObjectNode> toolCalls,
+    public record ConfirmView(String replyId, List<Map<String, Object>> toolCalls,
                               boolean answered, Map<String, Object> decisions) {
     }
 
     public record Item(String role, String threadId, String text, String reasoning,
-                       List<FileView> files, String createdAt,
+                       List<FileView> files, List<Map<String, Object>> widgets, String createdAt,
                        int inputTokens, int outputTokens, int totalTokens,
                        long durationMs, List<ConfirmView> confirmations) {
     }
@@ -462,6 +462,8 @@ public class ThreadStreamStore {
         // 首末事件的落盘时刻：差就是这一轮实际跑了多久
         long[] span = {0L, 0L};
         Map<String, FileView> files = new java.util.LinkedHashMap<>();
+        // 一轮里生成的卡片（show_widget），按出现顺序收集；纯 Map 保证 Jackson3 能正常序列化
+        List<Map<String, Object>> widgets = new java.util.ArrayList<>();
         // 一轮里可能多次 ASK，按 replyId 建索引；结果事件把对应那条标记 answered
         Map<String, ConfirmView> confirms = new java.util.LinkedHashMap<>();
         boolean[] any = {false};
@@ -514,22 +516,38 @@ public class ThreadStreamStore {
                                         v.path("preview").asText("none"),
                                         v.hasNonNull("description") ? v.path("description").asText() : null));
                             }
+                        } else if ("widget".equals(name)) {
+                            // 模型生成的 SVG/HTML 卡片（show_widget）。前端实时渲染靠 SSE，
+                            // 历史回看靠这里投影出来 —— 两者字段要一致：{key,title,code}
+                            String code = v.path("code").asText("");
+                            if (!code.isBlank()) {
+                                Map<String, Object> w = new java.util.LinkedHashMap<>();
+                                w.put("key", "w-" + widgets.size());
+                                w.put("title", v.path("title").asText(""));
+                                w.put("code", code);
+                                widgets.add(w);
+                            }
                         } else if ("confirm_result".equals(name)) {
                             String rid = v.path("replyId").asText("");
                             ConfirmView old = confirms.get(rid);
                             Map<String, Object> decisions = new java.util.LinkedHashMap<>();
                             v.path("decisions").fields().forEachRemaining(e ->
                                     decisions.put(e.getKey(), mapper.convertValue(e.getValue(), Object.class)));
-                            confirms.put(rid, new ConfirmView(rid,
-                                    old == null ? List.of() : old.toolCalls(), true, decisions));
+                            // 正常请求先落盘、结果后落盘，old 里带着 toolCalls。
+                            // 但若结果事件先到 / 请求事件被覆盖，old 为空 —— 此时从 decisions
+                            // 的 editedArgs 反推一个 ask_user 调用，避免历史快照只剩 {} / 拒绝。
+                            List<Map<String, Object>> calls = old == null || old.toolCalls().isEmpty()
+                                    ? askCallsFromDecisions(decisions) : old.toolCalls();
+                            confirms.put(rid, new ConfirmView(rid, calls, true, decisions));
                         }
                     }
                     case "REQUIRE_USER_CONFIRM" -> {
                         String rid = n.path("replyId").asText("");
-                        List<ObjectNode> calls = new java.util.ArrayList<>();
+                        List<Map<String, Object>> calls = new java.util.ArrayList<>();
                         n.path("toolCalls").forEach(c -> {
                             if (c.isObject()) {
-                                calls.add((ObjectNode) c.deepCopy());
+                                // 必须转成纯 Map：Jackson2 ObjectNode 经 Jackson3 序列化会展开成 getter 垃圾
+                                calls.add(mapper.convertValue(c, new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {}));
                             }
                         });
                         ConfirmView old = confirms.get(rid);
@@ -560,18 +578,43 @@ public class ThreadStreamStore {
             if (userText[0] == null || userText[0].isBlank()) {
                 return null; // 提问文件里没有内容（写失败 / 半截），这条流水跳过
             }
-            return new Item("user", meta.threadId(), userText[0], "", List.of(),
+            return new Item("user", meta.threadId(), userText[0], "", List.of(), List.of(),
                     meta.createdAt(), 0, 0, 0, 0, List.of());
         }
-        if (content.isEmpty() && reasoning.isEmpty() && files.isEmpty() && confirms.isEmpty()) {
+        if (content.isEmpty() && reasoning.isEmpty() && files.isEmpty() && widgets.isEmpty() && confirms.isEmpty()) {
             // 这一轮失败了（只有 stream_error，没有任何输出）：不显示空回答气泡
             return null;
         }
         return new Item("assistant", meta.threadId(), content.toString(), reasoning.toString(),
-                finalFiles(files), meta.createdAt(),
+                finalFiles(files), widgets, meta.createdAt(),
                 tokens[0], tokens[1], tokens[2],
                 span[0] > 0 && span[1] >= span[0] ? span[1] - span[0] : 0,
                 new ArrayList<>(confirms.values()));
+    }
+
+    /**
+     * 从 confirm_result 的 decisions 反推 ask_user 的 toolCalls。
+     *
+     * <p>正常情况下 toolCalls 来自先落盘的 REQUIRE_USER_CONFIRM 事件；但当结果事件先到、
+     * 或请求事件被别的原因覆盖时，历史快照里 toolCalls 会是空的，前端「查看确认结果」
+     * 就只剩 {} / 拒绝。decisions 的 editedArgs 里保留着题目与参数，据此重建即可。
+     */
+    private List<Map<String, Object>> askCallsFromDecisions(Map<String, Object> decisions) {
+        for (Map.Entry<String, Object> e : decisions.entrySet()) {
+            if (!(e.getValue() instanceof Map<?, ?> d)) continue;
+            Object edited = d.get("editedArgs");
+            if (!(edited instanceof Map<?, ?> args)) continue;
+            if (!args.containsKey("questions") && !args.containsKey("answers")) continue;
+            Map<String, Object> call = new java.util.LinkedHashMap<>();
+            call.put("type", "tool_use");
+            call.put("id", e.getKey());
+            call.put("name", "ask_user");
+            Map<String, Object> input = new java.util.LinkedHashMap<>();
+            args.forEach((k, v) -> input.put(String.valueOf(k), v));
+            call.put("input", input);
+            return List.of(call);
+        }
+        return List.of();
     }
 
     /**

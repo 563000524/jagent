@@ -358,7 +358,11 @@ const items = computed(() => {
       ...last,
       durationMs: last.durationMs || live.durationMs,
       reasoning: last.reasoning || live.reasoning,
-      tools: live.tools.length ? live.tools : last.tools
+      tools: live.tools.length ? live.tools : last.tools,
+      // 卡片/文件只来自本轮事件流，落库那条权威消息里没有 —— 合并时若不带上，
+      // 生成期间显示的 widget / 文件卡片会在本轮结束重载后整批消失。
+      widgets: live.widgets?.length ? live.widgets : (last.widgets || []),
+      files: live.files?.length ? live.files : (last.files || [])
     }
     // meta 是加载时算好挂在消息上的，这里 durationMs 变了就必须重算，
     // 否则耗时永远不会出现在那行小字里（只有最后一条，开销可以忽略）

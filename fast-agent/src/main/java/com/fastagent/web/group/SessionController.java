@@ -135,12 +135,12 @@ public class SessionController {
         for (ThreadStreamStore.Item it : items) {
             if ("user".equals(it.role())) {
                 out.add(new MessageView("user", it.text(), "", it.createdAt(),
-                        0, 0, 0, 0L, List.of(), List.of(), it.threadId()));
+                        0, 0, 0, 0L, List.of(), List.of(), List.of(), it.threadId()));
                 continue;
             }
             out.add(new MessageView("assistant", it.text(), it.reasoning(), it.createdAt(),
                     it.inputTokens(), it.outputTokens(), it.totalTokens(), it.durationMs(),
-                    it.files(), it.confirmations().stream()
+                    it.files(), it.widgets(), it.confirmations().stream()
                             .map(c -> new ConfirmView(c.replyId(), c.toolCalls(), c.answered(), c.decisions()))
                             .toList(), it.threadId()));
         }
