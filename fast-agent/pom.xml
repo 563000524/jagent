@@ -7,7 +7,7 @@
   <parent>
     <groupId>org.springframework.boot</groupId>
     <artifactId>spring-boot-starter-parent</artifactId>
-    <version>3.3.6</version>
+    <version>4.0.2</version>
     <relativePath/>
   </parent>
 
@@ -28,7 +28,13 @@
     <!-- jpackage 的工作目录：主 jar 与全部依赖都放这里 -->
     <dist.dir>${project.build.directory}/app/lib</dist.dir>
     <!-- AgentScope Java（要求 JDK 17+，本工程用 21） -->
-    <agentscope.version>2.0.4</agentscope.version>
+    <agentscope.version>2.1.0-beta2</agentscope.version>
+    <!-- agentscope-core 2.1.0-beta2 编译针对 reactor-netty 1.3.x / reactor-core 3.8.x。
+         显式钉住对齐框架要求，避免依赖树被间接依赖拉回旧版（1.1.24 缺
+         Http2ConnectionLiveness，一走 HTTP/2 就 NoClassDefFoundError）。
+         reactor-netty 1.3.x 需 netty 4.2.x。 -->
+    <reactor-bom.version>2025.0.6</reactor-bom.version>
+    <netty.version>4.2.9.Final</netty.version>
   </properties>
 
   <dependencies>
@@ -41,8 +47,8 @@
     <!-- 登录会话：Sa-Token 负责令牌签发、活跃续期与登出；账号仍写死在 AuthService -->
     <dependency>
       <groupId>cn.dev33</groupId>
-      <artifactId>sa-token-spring-boot3-starter</artifactId>
-      <version>1.44.0</version>
+      <artifactId>sa-token-spring-boot4-starter</artifactId>
+      <version>1.46.0</version>
     </dependency>
 
     <!-- YAML 读写（配置落 ~/.fast-agent/config.yaml） -->
