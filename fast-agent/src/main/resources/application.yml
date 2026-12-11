@@ -7,6 +7,10 @@ server:
     enabled: false
 
 spring:
+  # 密钥外置：真实 apiKey 放在不入库的 application-local.yml 里，本机才有。
+  # optional: 前缀保证别人 clone 下来没有该文件时也能正常启动（key 为空）。
+  config:
+    import: optional:classpath:application-local.yml
   main:
     banner-mode: off
   mvc:

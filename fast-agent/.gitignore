@@ -9,3 +9,6 @@ src/main/resources/static/
 
 # 探针的隔离运行目录
 probe-run/
+
+# 本机私有配置（含模型 API Key）：绝不入库
+src/main/resources/application-local.yml
